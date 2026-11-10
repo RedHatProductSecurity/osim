@@ -1,6 +1,8 @@
+import { flushPromises } from '@vue/test-utils';
 import { http, HttpResponse } from 'msw';
 import { createPinia, setActivePinia } from 'pinia';
 
+import { botEntry, botFeatures, botSnapshot, deferred } from '@/__tests__/botKpiFixtures';
 import { osimRuntime } from '@/stores/osimRuntime';
 import { useAuthStore } from '@/stores/AuthStore';
 import { server } from '@/__tests__/setup';
@@ -9,6 +11,7 @@ import type {
   AegisAIComponentFeatureNameType,
   AegisAICVEAnalysisParamsType,
   AegisAIComponentAnalysisParamsType,
+  AegisBotKpiMetrics,
   AegisKpiMetrics,
 } from '@/types/aegisAI';
 
@@ -437,13 +440,6 @@ describe('aegisAIService', () => {
       await service.getBotKpiMetrics(query);
     });
 
-    it('does not silently treat an old aggregate-only bot endpoint as an empty report', async () => {
-      server.use(http.get(`${mockBaseUrl}/analysis/kpi/osidb-bot`, () =>
-        HttpResponse.json({ total_flaws_processed: 10, features: {} }),
-      ));
-      await expect(service.getBotKpiMetrics()).rejects.toThrow('does not support detailed bot KPI reports');
-    });
-
     it('should handle errors', async () => {
       server.use(
         http.get(`${mockBaseUrl}/analysis/kpi/cve`, () =>
@@ -476,6 +472,548 @@ describe('aegisAIService', () => {
       await fetchPromise;
 
       expect(service.isFetching.value).toBe(false);
+    });
+  });
+
+  describe('getBotKpiMetrics', () => {
+    let accessToken: string;
+    const botUrl = `${mockBaseUrl}/analysis/kpi/osidb-bot`;
+    const completeSnapshot = botSnapshot([], { complete: true, refreshed_flaws: 0, selected_flaws: 0 });
+
+    beforeEach(() => {
+      accessToken = encodeJWT({ exp: Math.floor(Date.now() / 1000) + 3600, user_id: 1337 });
+      useAuthStore().accessToken = accessToken;
+    });
+
+    // Serves the given snapshots in order and rejects any request beyond the
+    // scripted list, recording every request URL for parameter assertions.
+    function serveBotSnapshots(snapshots: AegisBotKpiMetrics[]) {
+      const requests: URL[] = [];
+      server.use(http.get(botUrl, ({ request }) => {
+        const url = new URL(request.url);
+        requests.push(url);
+        const snapshot = snapshots[requests.length - 1];
+        if (!snapshot) return HttpResponse.json({ detail: 'unexpected request' }, { status: 400 });
+        return HttpResponse.json(snapshot);
+      }));
+      return requests;
+    }
+
+    // Serves a supersession scenario: the first fetch (component "kernel") has
+    // its opening response held until released and must never issue a second
+    // request, while a replacement fetch (component "openssl") completes over
+    // two responses. Returns the recorded request URLs and the release control.
+    function serveSupersededBotRefresh() {
+      const requests: URL[] = [];
+      let releaseSupersededResponse!: () => void;
+      const supersededGate = new Promise<void>((resolve) => { releaseSupersededResponse = resolve; });
+      const count = (component: string) =>
+        requests.filter(url => url.searchParams.get('component') === component).length;
+      server.use(http.get(botUrl, async ({ request }) => {
+        const url = new URL(request.url);
+        requests.push(url);
+        if (url.searchParams.get('component') === 'kernel') {
+          await supersededGate;
+          return HttpResponse.json(
+            botSnapshot([botEntry('CVE-2026-0001')], { complete: false, refreshed_flaws: 1, selected_flaws: 4 }),
+          );
+        }
+        return count('openssl') > 1
+          ? HttpResponse.json(botSnapshot(
+            [botEntry('CVE-2026-0103')],
+            { complete: true, refreshed_flaws: 4, selected_flaws: 4 },
+            { available_components: ['openssl'], features: botFeatures, total_flaws_processed: 4 },
+          ))
+          : HttpResponse.json(botSnapshot(
+            [botEntry('CVE-2026-0101'), botEntry('CVE-2026-0102')],
+            { complete: false, refreshed_flaws: 2, selected_flaws: 4 },
+          ));
+      }));
+      return { releaseSupersededResponse, requests };
+    }
+
+    it('repeats the identical request until the server reports the refresh complete', async () => {
+      const first = botSnapshot(
+        [botEntry('CVE-2026-0001'), botEntry('CVE-2026-0002')],
+        { complete: false, refreshed_flaws: 2, selected_flaws: 5 },
+      );
+      const second = botSnapshot(
+        [botEntry('CVE-2026-0003')],
+        { complete: false, refreshed_flaws: 4, selected_flaws: 5 },
+        { available_components: ['kernel'], total_flaws_processed: 4 },
+      );
+      const final = botSnapshot(
+        [botEntry('CVE-2026-0005')],
+        { complete: true, refreshed_flaws: 5, selected_flaws: 5 },
+        { available_components: ['kernel', 'openssl'], features: botFeatures, total_flaws_processed: 5 },
+      );
+      const requests = serveBotSnapshots([first, second, final]);
+      const onSnapshot = vi.fn();
+      const onBotKpiProgress = vi.fn();
+      service.onBotKpiProgress = onBotKpiProgress;
+
+      const result = await service.getBotKpiMetrics({
+        aegis_version: ['0.9.2'],
+        component: 'kernel',
+        recorded_after: '2026-09-01T00:00:00Z',
+        recorded_before: '2026-09-30T23:59:59.999Z',
+      }, { onSnapshot });
+
+      expect(requests).toHaveLength(3);
+      // The loop carries no cursor state: every request is the identical query.
+      expect(requests.every(url => url.href === requests[0].href)).toBe(true);
+      const params = requests[0].searchParams;
+      expect(params.get('detail')).toBe('true');
+      expect(params.get('limit')).toBe('1000');
+      expect(params.get('component')).toBe('kernel');
+      expect(params.getAll('aegis_version')).toEqual(['0.9.2']);
+      expect(params.get('recorded_after')).toBe('2026-09-01T00:00:00Z');
+      expect(params.get('recorded_before')).toBe('2026-09-30T23:59:59.999Z');
+      for (const stale of ['last_cve', 'selection_id', 'run_id', 'delivery', 'max_refresh_secs']) {
+        expect(params.has(stale)).toBe(false);
+      }
+      expect(onBotKpiProgress.mock.calls).toEqual([[2, 5], [4, 5], [5, 5]]);
+      // Every response is published verbatim as a full best-effort snapshot;
+      // only the final one is authoritative and returned.
+      expect(onSnapshot.mock.calls.map(([metrics]) => metrics)).toEqual([first, second, final]);
+      expect(result).toBe(onSnapshot.mock.calls[2][0]);
+    });
+
+    it('serves a fully cached selection from a single complete response', async () => {
+      const only = botSnapshot(
+        [botEntry('CVE-2026-0001')],
+        { complete: true, refreshed_flaws: 3, selected_flaws: 3 },
+        { available_components: ['kernel'], features: botFeatures, total_flaws_processed: 3 },
+      );
+      const requests = serveBotSnapshots([only]);
+      const onSnapshot = vi.fn();
+      const onBotKpiProgress = vi.fn();
+      service.onBotKpiProgress = onBotKpiProgress;
+
+      const result = await service.getBotKpiMetrics({}, { onSnapshot });
+
+      expect(result).toEqual(only);
+      expect(requests).toHaveLength(1);
+      expect(onSnapshot).toHaveBeenCalledExactlyOnceWith(result);
+      expect(onBotKpiProgress).toHaveBeenCalledExactlyOnceWith(3, 3);
+    });
+
+    it('treats a response without a progress block as complete', async () => {
+      const legacy = botSnapshot(
+        [botEntry('CVE-2026-0001')],
+        null,
+        { available_components: null, features: botFeatures, total_flaws_processed: 1 },
+      );
+      const requests = serveBotSnapshots([legacy]);
+      const onSnapshot = vi.fn();
+      service.onBotKpiProgress = vi.fn();
+
+      await expect(service.getBotKpiMetrics({}, { onSnapshot })).resolves.toEqual(legacy);
+      expect(requests).toHaveLength(1);
+      expect(onSnapshot).toHaveBeenCalledExactlyOnceWith(legacy);
+      expect(service.onBotKpiProgress).not.toHaveBeenCalled();
+    });
+
+    it('ends the loop on a progress-less response after incomplete ones', async () => {
+      const legacy = botSnapshot([botEntry('CVE-2026-0002')], null, {
+        features: botFeatures, total_flaws_processed: 2,
+      });
+      const requests = serveBotSnapshots([
+        botSnapshot([botEntry('CVE-2026-0001')], { complete: false, refreshed_flaws: 1, selected_flaws: 2 }),
+        legacy,
+      ]);
+
+      await expect(service.getBotKpiMetrics()).resolves.toEqual(legacy);
+      expect(requests).toHaveLength(2);
+    });
+
+    it('finishes an empty selection from one complete response', async () => {
+      const requests = serveBotSnapshots([completeSnapshot]);
+      const onSnapshot = vi.fn();
+      service.onBotKpiProgress = vi.fn();
+
+      await expect(service.getBotKpiMetrics({}, { onSnapshot })).resolves.toMatchObject({
+        entries: [], features: {}, total_flaws_processed: 0,
+      });
+      expect(requests).toHaveLength(1);
+      expect(service.onBotKpiProgress).toHaveBeenCalledExactlyOnceWith(0, 0);
+      expect(onSnapshot).toHaveBeenCalledTimes(1);
+    });
+
+    it('cuts off a server that never converges after 200 requests', async () => {
+      const requests: Request[] = [];
+      server.use(http.get(botUrl, ({ request }) => {
+        requests.push(request);
+        return HttpResponse.json(botSnapshot(
+          [botEntry('CVE-2026-0001')],
+          { complete: false, refreshed_flaws: 1, selected_flaws: 500_000 },
+        ));
+      }));
+
+      await expect(service.getBotKpiMetrics()).rejects.toThrow(
+        'osidb-bot KPI refresh did not complete after 200 requests.',
+      );
+      expect(requests).toHaveLength(200);
+      expect(new Set(requests.map(request => request.url)).size).toBe(1);
+    });
+
+    it('rejects an aggregate-only response before publishing it', async () => {
+      serveBotSnapshots([{ features: {}, total_flaws_processed: 3 } as unknown as AegisBotKpiMetrics]);
+      const onSnapshot = vi.fn();
+      await expect(service.getBotKpiMetrics({}, { onSnapshot })).rejects.toThrow(
+        'The Aegis server does not support detailed bot KPI reports yet.',
+      );
+      expect(onSnapshot).not.toHaveBeenCalled();
+    });
+
+    it('rejects a later response without entries while keeping the earlier snapshot published', async () => {
+      const first = botSnapshot(
+        [botEntry('CVE-2026-0001')],
+        { complete: false, refreshed_flaws: 1, selected_flaws: 2 },
+      );
+      serveBotSnapshots([first, { features: {}, total_flaws_processed: 3 } as unknown as AegisBotKpiMetrics]);
+      const onSnapshot = vi.fn();
+      await expect(service.getBotKpiMetrics({}, { onSnapshot })).rejects.toThrow(
+        'The Aegis server does not support detailed bot KPI reports yet.',
+      );
+      expect(onSnapshot).toHaveBeenCalledExactlyOnceWith(first);
+    });
+
+    it('captures the progress hook when the fetch starts', async () => {
+      serveBotSnapshots([
+        botSnapshot([], { complete: false, refreshed_flaws: 1, selected_flaws: 2 }),
+        botSnapshot([], { complete: true, refreshed_flaws: 2, selected_flaws: 2 }),
+      ]);
+      const originalHook = vi.fn();
+      const replacementHook = vi.fn();
+      service.onBotKpiProgress = originalHook;
+      const pending = service.getBotKpiMetrics({});
+      service.onBotKpiProgress = replacementHook;
+      await pending;
+      expect(originalHook.mock.calls).toEqual([[1, 2], [2, 2]]);
+      expect(replacementHook).not.toHaveBeenCalled();
+    });
+
+    it('rejects a later request failure while publishing the earlier best-effort snapshot', async () => {
+      const first = botSnapshot(
+        [botEntry('CVE-2026-0001')],
+        { complete: false, refreshed_flaws: 1, selected_flaws: 2 },
+      );
+      const requests: URL[] = [];
+      server.use(http.get(botUrl, ({ request }) => {
+        const url = new URL(request.url);
+        requests.push(url);
+        return requests.length > 1
+          ? HttpResponse.json({ detail: 'Flaw refresh failed' }, { status: 500 })
+          : HttpResponse.json(first);
+      }));
+
+      const onSnapshot = vi.fn();
+      await expect(service.getBotKpiMetrics({}, { onSnapshot })).rejects.toMatchObject({
+        message: expect.stringContaining('Flaw refresh failed'),
+        response: { status: 500 },
+      });
+      expect(onSnapshot).toHaveBeenCalledExactlyOnceWith(first);
+      expect(service.isFetching.value).toBe(false);
+    });
+
+    it('retries a transient OSIDB outage on the same request and completes', async () => {
+      const final = botSnapshot(
+        [botEntry('CVE-2026-0002')],
+        { complete: true, refreshed_flaws: 2, selected_flaws: 2 },
+        { features: botFeatures, total_flaws_processed: 2 },
+      );
+      const requests: URL[] = [];
+      let outages = 2;
+      server.use(http.get(botUrl, ({ request }) => {
+        const url = new URL(request.url);
+        requests.push(url);
+        if (requests.length === 1) {
+          return HttpResponse.json(botSnapshot(
+            [botEntry('CVE-2026-0001')],
+            { complete: false, refreshed_flaws: 1, selected_flaws: 2 },
+          ));
+        }
+        if (outages-- > 0) return HttpResponse.json({ detail: 'Unable to connect to OSIDB.' }, { status: 503 });
+        return HttpResponse.json(final);
+      }));
+      const onBotKpiProgress = vi.fn();
+      service.onBotKpiProgress = onBotKpiProgress;
+
+      const result = await service.getBotKpiMetrics();
+
+      // The failed request was repeated identically, not skipped, and each
+      // response's snapshot is published exactly once.
+      expect(requests).toHaveLength(4);
+      expect(requests.every(url => url.href === requests[0].href)).toBe(true);
+      expect(result).toEqual(final);
+      expect(onBotKpiProgress.mock.calls).toEqual([[1, 2], [2, 2]]);
+      expect(service.isFetching.value).toBe(false);
+    });
+
+    it('gives up after three OSIDB outage retries and propagates the 503', async () => {
+      const requests: URL[] = [];
+      server.use(http.get(botUrl, ({ request }) => {
+        requests.push(new URL(request.url));
+        return HttpResponse.json({ detail: 'Unable to connect to OSIDB.' }, { status: 503 });
+      }));
+
+      await expect(service.getBotKpiMetrics()).rejects.toMatchObject({
+        message: expect.stringContaining('Unable to connect to OSIDB.'),
+        response: { status: 503 },
+      });
+      expect(requests).toHaveLength(4);
+      expect(service.isFetching.value).toBe(false);
+    });
+
+    const outages = [
+      { name: 'JSON', respond: () => HttpResponse.json({ detail: 'Service mesh unavailable' }, { status: 503 }) },
+      { name: 'text', respond: () => HttpResponse.text('Unavailable', { status: 503 }) },
+      { name: 'HTML', respond: () => HttpResponse.html('<h1>Unavailable</h1>', { status: 503 }) },
+      { name: 'empty', respond: () => new HttpResponse(null, { status: 503 }) },
+    ];
+    it.each(['cve', 'osidb-bot'])('retries every 503 body on %s exactly three times', async (endpoint) => {
+      for (const outage of outages) {
+        const requests: Request[] = [];
+        server.use(http.get(`${mockBaseUrl}/analysis/kpi/${endpoint}`, ({ request }) => {
+          requests.push(request);
+          return outage.respond();
+        }));
+        const pending = endpoint === 'cve' ? service.getKpiMetrics() : service.getBotKpiMetrics();
+        await expect(pending).rejects.toMatchObject({ response: { status: 503 } });
+        expect({ body: outage.name, requests: requests.length }).toEqual({ body: outage.name, requests: 4 });
+        expect(new Set(requests.map(request => request.url)).size).toBe(1);
+        expect(requests.every(request => request.cache === 'no-store')).toBe(true);
+      }
+    }, 15000);
+
+    it.each(['cve', 'osidb-bot'])('stops on invalid-query, auth and other HTTP errors on %s', async (endpoint) => {
+      // 409 no longer restarts the loop either: it is a plain terminal error.
+      const statuses = [401, 403, 409, 410, 422, 429, 500, 502, 504];
+      for (const status of statuses) {
+        const requests: Request[] = [];
+        server.use(http.get(`${mockBaseUrl}/analysis/kpi/${endpoint}`, ({ request }) => {
+          requests.push(request);
+          return HttpResponse.json({ detail: 'Unavailable' }, { status });
+        }));
+        const pending = endpoint === 'cve' ? service.getKpiMetrics() : service.getBotKpiMetrics();
+        await expect(pending).rejects.toMatchObject({ response: { status } });
+        expect({ status, requests: requests.length }).toEqual({ status, requests: 1 });
+      }
+    });
+
+    it.each(['cve', 'osidb-bot'])('does not retry transport errors on %s', async (endpoint) => {
+      const requests: Request[] = [];
+      server.use(http.get(`${mockBaseUrl}/analysis/kpi/${endpoint}`, ({ request }) => {
+        requests.push(request);
+        return HttpResponse.error();
+      }));
+      const pending = endpoint === 'cve' ? service.getKpiMetrics() : service.getBotKpiMetrics();
+      await expect(pending).rejects.toMatchObject({ isNetworkError: true });
+      expect(requests).toHaveLength(1);
+    });
+
+    it.each(['cve', 'osidb-bot'])('does not send already-aborted %s requests', async (endpoint) => {
+      const requests: Request[] = [];
+      server.use(http.get(`${mockBaseUrl}/analysis/kpi/${endpoint}`, ({ request }) => {
+        requests.push(request);
+        return HttpResponse.json(endpoint === 'cve' ? {} : completeSnapshot);
+      }));
+      const controller = new AbortController();
+      controller.abort();
+      const pending = endpoint === 'cve'
+        ? service.getKpiMetrics('all', {}, controller.signal)
+        : service.getBotKpiMetrics({}, { signal: controller.signal });
+      await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+      expect(requests).toEqual([]);
+    });
+
+    it('resets the retry budget per request and uses 250/500/1000ms backoffs on the same query', async () => {
+      const requests: Request[] = [];
+      const timeout = vi.spyOn(globalThis, 'setTimeout');
+      server.use(http.get(botUrl, ({ request }) => {
+        const index = requests.push(request);
+        if (index === 1) return HttpResponse.json(botSnapshot([], {
+          complete: false, refreshed_flaws: 0, selected_flaws: 2,
+        }));
+        if (index < 5) return HttpResponse.text('Retry', { status: 503 });
+        return HttpResponse.json(botSnapshot(
+          [botEntry('CVE-2026-0001')],
+          { complete: true, refreshed_flaws: 2, selected_flaws: 2 },
+          { features: botFeatures, total_flaws_processed: 2 },
+        ));
+      }));
+      try {
+        await expect(service.getBotKpiMetrics()).resolves.toMatchObject({ total_flaws_processed: 2 });
+        expect(requests).toHaveLength(5);
+        expect(timeout.mock.calls.filter(([, ms]) => [250, 500, 1000].includes(Number(ms))).map(([, ms]) => ms))
+          .toEqual([250, 500, 1000]);
+        expect(new Set(requests.map(request => request.url)).size).toBe(1);
+      } finally {
+        timeout.mockRestore();
+      }
+    }, 15000);
+
+    it('requests responses back-to-back without pacing waits', async () => {
+      const timeout = vi.spyOn(globalThis, 'setTimeout');
+      serveBotSnapshots([
+        botSnapshot([], { complete: false, refreshed_flaws: 0, selected_flaws: 2 }),
+        botSnapshot([], { complete: true, refreshed_flaws: 2, selected_flaws: 2 }),
+      ]);
+      try {
+        await expect(service.getBotKpiMetrics()).resolves.toMatchObject({ total_flaws_processed: 0 });
+        expect(timeout).not.toHaveBeenCalled();
+      } finally {
+        timeout.mockRestore();
+      }
+    });
+
+    it('supersedes an in-flight refresh when a newer fetch starts on the same service', async () => {
+      const { releaseSupersededResponse, requests } = serveSupersededBotRefresh();
+
+      const superseded = service.getBotKpiMetrics({ component: 'kernel' });
+      void superseded.catch(() => {});
+      await vi.waitFor(() => expect(requests).toHaveLength(1));
+      const replacement = service.getBotKpiMetrics({ component: 'openssl' });
+
+      await expect(replacement).resolves.toEqual({
+        available_components: ['openssl'],
+        entries: [botEntry('CVE-2026-0103')],
+        features: botFeatures,
+        progress: { complete: true, refreshed_flaws: 4, selected_flaws: 4 },
+        total_flaws_processed: 4,
+      });
+      expect(requests.filter(url => url.searchParams.get('component') === 'openssl')).toHaveLength(2);
+
+      releaseSupersededResponse();
+      await expect(superseded).rejects.toThrow(
+        'osidb-bot KPI fetch was superseded by a newer request.',
+      );
+      expect(requests.filter(url => url.searchParams.get('component') === 'kernel')).toHaveLength(1);
+      expect(service.isFetching.value).toBe(false);
+    });
+
+    it('keeps each progress hook scoped to the fetch that captured it when superseded', async () => {
+      const { releaseSupersededResponse, requests } = serveSupersededBotRefresh();
+      const firstHook = vi.fn();
+      const secondHook = vi.fn();
+      service.onBotKpiProgress = firstHook;
+
+      const superseded = service.getBotKpiMetrics({ component: 'kernel' });
+      void superseded.catch(() => {});
+      await vi.waitFor(() => expect(requests).toHaveLength(1));
+      service.onBotKpiProgress = secondHook;
+      const replacement = service.getBotKpiMetrics({ component: 'openssl' });
+
+      await expect(replacement).resolves.toMatchObject({ total_flaws_processed: 4 });
+      releaseSupersededResponse();
+      await expect(superseded).rejects.toThrow('superseded by a newer request');
+
+      // The superseded run never accepted a response; the replacement reports
+      // its own per-response progress to the hook it captured at start.
+      expect(firstHook).not.toHaveBeenCalled();
+      expect(secondHook.mock.calls).toEqual([[2, 4], [4, 4]]);
+    });
+
+    it('stops retrying an OSIDB outage once superseded by a newer fetch', async () => {
+      const requests: URL[] = [];
+      let releaseOutage!: () => void;
+      const outageGate = new Promise<void>((resolve) => { releaseOutage = resolve; });
+      server.use(http.get(botUrl, async ({ request }) => {
+        const url = new URL(request.url);
+        requests.push(url);
+        if (url.searchParams.get('component') === 'kernel') {
+          // Hold the failing response until the replacement fetch is in
+          // flight, so the supersession is already decided when it lands.
+          await outageGate;
+          return HttpResponse.json({ detail: 'Unable to connect to OSIDB.' }, { status: 503 });
+        }
+        return HttpResponse.json(botSnapshot(
+          [botEntry('CVE-2026-0001')],
+          { complete: true, refreshed_flaws: 1, selected_flaws: 1 },
+          { features: botFeatures, total_flaws_processed: 1 },
+        ));
+      }));
+
+      const superseded = service.getBotKpiMetrics({ component: 'kernel' });
+      void superseded.catch(() => {});
+      await vi.waitFor(() => expect(requests).toHaveLength(1));
+      const replacement = service.getBotKpiMetrics({ component: 'openssl' });
+      await expect(replacement).resolves.toMatchObject({ total_flaws_processed: 1 });
+      releaseOutage();
+
+      await expect(superseded).rejects.toThrow(
+        'osidb-bot KPI fetch was superseded by a newer request.',
+      );
+      // Only the initial attempt ran for the superseded fetch: the 503 would
+      // have been retried had the fetch not been superseded first.
+      expect(requests.filter(url => url.searchParams.get('component') === 'kernel')).toHaveLength(1);
+    });
+
+    it.each(['cve', 'osidb-bot'])('aborts pending %s HTTP promptly without a failure snapshot', async (endpoint) => {
+      const gate = deferred();
+      const requests: Request[] = [];
+      server.use(http.get(`${mockBaseUrl}/analysis/kpi/${endpoint}`, async ({ request }) => {
+        requests.push(request);
+        await gate.promise;
+        return HttpResponse.json(endpoint === 'cve' ? {} : completeSnapshot);
+      }));
+      const controller = new AbortController();
+      const onSnapshot = vi.fn();
+      const pending = endpoint === 'cve'
+        ? service.getKpiMetrics('all', {}, controller.signal)
+        : service.getBotKpiMetrics({}, { signal: controller.signal, onSnapshot });
+      const settled = Promise.allSettled([pending]);
+      try {
+        await vi.waitFor(() => expect(requests).toHaveLength(1));
+        controller.abort();
+        expect(requests[0].signal.aborted).toBe(true);
+        expect(await settled).toMatchObject([{ status: 'rejected', reason: { name: 'AbortError' } }]);
+        expect(onSnapshot).not.toHaveBeenCalled();
+      } finally {
+        gate.resolve();
+      }
+    });
+
+    it.each(['cve', 'osidb-bot'])(
+      'cancels retry backoff on %s without waiting or another request',
+      async (endpoint) => {
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        const requests: Request[] = [];
+        server.use(http.get(`${mockBaseUrl}/analysis/kpi/${endpoint}`, ({ request }) => {
+          requests.push(request);
+          return HttpResponse.text('Unavailable', { status: 503 });
+        }));
+        const controller = new AbortController();
+        const pending = endpoint === 'cve'
+          ? service.getKpiMetrics('all', {}, controller.signal)
+          : service.getBotKpiMetrics({}, { signal: controller.signal });
+        const settled = Promise.allSettled([pending]);
+        await flushPromises();
+        await vi.waitFor(() => expect(vi.getTimerCount()).toBe(1));
+        controller.abort();
+        expect(await settled).toMatchObject([{ status: 'rejected', reason: { name: 'AbortError' } }]);
+        await vi.advanceTimersByTimeAsync(5000);
+        expect(requests).toHaveLength(1);
+        expect(vi.getTimerCount()).toBe(0);
+      });
+
+    it('completes a later fetch normally after an earlier one finished', async () => {
+      const only = botSnapshot(
+        [botEntry('CVE-2026-0001')],
+        { complete: true, refreshed_flaws: 2, selected_flaws: 2 },
+        { available_components: ['kernel'], features: botFeatures, total_flaws_processed: 2 },
+      );
+      const requests = serveBotSnapshots([only, only]);
+      const onBotKpiProgress = vi.fn();
+      service.onBotKpiProgress = onBotKpiProgress;
+
+      const first = await service.getBotKpiMetrics();
+      const second = await service.getBotKpiMetrics();
+
+      expect(first).toEqual(second);
+      expect(requests).toHaveLength(2);
+      expect(onBotKpiProgress.mock.calls).toEqual([[2, 2], [2, 2]]);
     });
   });
 

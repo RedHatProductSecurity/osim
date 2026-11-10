@@ -4,6 +4,7 @@
 
 ### Changed
 * Record rejected Aegis AI-Bot suggestions as appended `AI-Bot-Rejected` `aegis_meta` entries instead of removing the pending entry (`OSIDB-5908`)
+* Load osidb-bot KPI metrics by repeating the same request until the server-side cache refresh completes, with a live refresh progress bar, replacing the `last_cve` pagination and selection pinning (`AEGIS-550`)
 
 ## [2026.12.0]
 ### Added

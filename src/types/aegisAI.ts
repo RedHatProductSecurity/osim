@@ -186,12 +186,34 @@ export type AegisBotFeatureKpi = {
   suggested: number;
 };
 
+export type AegisBotKpiProgress = {
+  complete: boolean;
+  // Cache-freshness count over the whole selection; grows as the run's
+  // requests refresh more stale flaws.
+  refreshed_flaws: number;
+  selected_flaws: number;
+};
+
+export type AegisBotKpiOptions = {
+  onSnapshot?: (metrics: AegisBotKpiMetrics) => void;
+  signal?: AbortSignal;
+};
+
+// The osidb-bot KPI response: the best-effort aggregate over the selection's
+// cached flaws plus the cache refresh progress. The client repeats the same
+// request until progress.complete is true; only then are the numbers final.
+// Until then they can be wrong in both directions: flaws not yet refreshed
+// are missing, and stale cached flaws are still counted with their old values.
 export type AegisBotKpiMetrics = {
-  available_components: string[];
+  available_components?: null | string[];
   entries: AegisBotKpiEntry[];
   features: Record<string, AegisBotFeatureKpi>;
+  progress?: AegisBotKpiProgress;
   total_flaws_processed: number;
 };
+
+// Invoked after each response with the server's cache refresh counts.
+export type AegisBotKpiProgressCallback = (refreshedFlaws: number, selectedFlaws: number) => void;
 
 export type AegisKpiFeatureParamType =
   'all'
