@@ -9,7 +9,10 @@ import type {
   AegisFeatureResponseMap,
   AegisKpiMetrics,
   AegisKpiQuery,
+  AegisBotKpiEntry,
   AegisBotKpiMetrics,
+  AegisBotKpiPage,
+  AegisBotKpiProgressCallback,
   AegisKpiFeatureParamType,
   AegisProgrammaticFeedbackPayload,
   AegisMultiAnalysisParams,
@@ -173,13 +176,79 @@ function queryStringFromParams(params: Record<string, any>) {
   return queryString ? `?${queryString}` : '';
 }
 
+// The Aegis server answers 503 with this exact body when its own connection to
+// OSIDB fails (a blip while the KPI cache refresh runs). Such page failures
+// are transient and worth retrying.
+const OSIDB_UNAVAILABLE_DETAIL = 'Unable to connect to OSIDB.';
+
+function isOsidbUnavailableError(error: unknown): boolean {
+  if (!error || typeof error !== 'object' || !('response' in error)) return false;
+  const response = (error as { response?: unknown }).response;
+  if (!response || typeof response !== 'object') return false;
+  const { data, status } = response as { data?: { detail?: unknown }; status?: unknown };
+  return status === 503 && data?.detail === OSIDB_UNAVAILABLE_DETAIL;
+}
+
 export class AegisAIService {
+  // Monotonic id of the latest bot KPI fetch: starting a new one supersedes
+  // any pagination still in flight on this service instance.
+  private botKpiFetchId = 0;
   isFetching: Ref<boolean>;
+  // Optional hook invoked after each page of the paginated bot KPI fetch
+  // (see getBotKpiMetrics) with the flaws refreshed so far and selected total.
+  onBotKpiProgress?: AegisBotKpiProgressCallback;
   requestDuration: Ref<number>;
 
   constructor() {
     this.isFetching = ref(false);
     this.requestDuration = ref(0);
+  }
+
+  /**
+   * Fetch one page of the osidb-bot KPI report, retrying transient OSIDB
+   * outages. A 503 "Unable to connect to OSIDB." means the Aegis server lost
+   * its OSIDB connection mid-pagination; the same cursor is re-requested up
+   * to `osidbOutageRetries` times before the failure propagates, and a
+   * superseded fetch stops retrying promptly.
+   */
+  private async fetchBotKpiPage(
+    query: AegisKpiQuery,
+    cursor: null | string,
+    fetchId: number,
+  ) {
+    // Wall-clock budget for the server's OSIDB work on this request (the
+    // flaw-index query plus the cache refresh of one page of flaws). The
+    // server default (AEGIS_BOT_KPI_MAX_REFRESH_SECS, 20s) is too small for
+    // a slow OSIDB: the index query alone can consume it, leaving the refresh
+    // batches 1s timeouts that fail as 503s. 30s refreshes roughly 50% more
+    // flaws per request while keeping the request well under the gateway's
+    // 60s timeout.
+    const maxRefreshSecs = 30;
+    const osidbOutageRetries = 3;
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await this.fetch({
+          method: 'GET',
+          url: '/analysis/kpi/osidb-bot',
+          params: {
+            ...query,
+            cursor: cursor ?? undefined,
+            detail: true,
+            limit: 400,
+            max_refresh_secs: maxRefreshSecs,
+          },
+        }, {
+          beforeFetch: async (options) => {
+            options.headers = await aegisAuthHeaders();
+          },
+        });
+      } catch (error) {
+        if (attempt >= osidbOutageRetries || !isOsidbUnavailableError(error)) throw error;
+        if (this.botKpiFetchId !== fetchId) {
+          throw new Error('osidb-bot KPI fetch was superseded by a newer request.');
+        }
+      }
+    }
   }
 
   /**
@@ -299,20 +368,57 @@ export class AegisAIService {
     }
   }
 
+  /**
+   * Get the osidb-bot KPI metrics, following the paginated Aegis endpoint.
+   *
+   * Each page carries the detail entries for its own slice of flaws plus a
+   * progress block; entries are accumulated across pages and the final page's
+   * aggregate is returned. An older Aegis server that answers with a single
+   * non-paginated response is supported unchanged. Per-page progress updates
+   * are reported through the optional `onBotKpiProgress` instance hook, and
+   * starting a new fetch on the same service instance supersedes pagination
+   * still in flight, which then rejects instead of fetching further pages.
+   * Pages that fail with a transient OSIDB outage (503 "Unable to connect to
+   * OSIDB.") are retried a bounded number of times (see fetchBotKpiPage).
+   * @param query KPI filter parameters
+   * @returns The accumulated bot KPI metrics
+   */
   async getBotKpiMetrics(query: AegisKpiQuery = {}): Promise<AegisBotKpiMetrics> {
-    const result = await this.fetch({
-      method: 'GET',
-      url: '/analysis/kpi/osidb-bot',
-      params: { ...query, detail: true },
-    }, {
-      beforeFetch: async (options) => {
-        options.headers = await aegisAuthHeaders();
-      },
-    });
-    if (!Array.isArray(result.data?.entries)) {
-      throw new TypeError('The Aegis server does not support detailed bot KPI reports yet.');
+    const maxPages = 200;
+    // Snapshot the callback and fetch id so a newer fetch on this service
+    // instance supersedes this pagination: superseded loops stop requesting
+    // further pages instead of piling up obsolete traffic, and their progress
+    // updates keep going to their own (now stale) callback.
+    const fetchId = ++this.botKpiFetchId;
+    const onProgress = this.onBotKpiProgress;
+    let nextCursor: null | string = null;
+    let entries: AegisBotKpiEntry[] = [];
+    let finalPage: AegisBotKpiPage | undefined;
+    for (let page = 0; page < maxPages && !finalPage; page++) {
+      if (this.botKpiFetchId !== fetchId) {
+        throw new Error('osidb-bot KPI fetch was superseded by a newer request.');
+      }
+      const result = await this.fetchBotKpiPage(query, nextCursor, fetchId);
+      const data = result.data as AegisBotKpiPage;
+      if (!Array.isArray(data?.entries)) {
+        throw new TypeError('The Aegis server does not support detailed bot KPI reports yet.');
+      }
+      entries = entries.concat(data.entries);
+      if (onProgress && data.progress) {
+        onProgress(data.progress.refreshed_flaws, data.progress.selected_flaws);
+      }
+      if (data.next_cursor) nextCursor = data.next_cursor;
+      else finalPage = data;
     }
-    return result.data;
+    if (!finalPage) {
+      throw new Error(`osidb-bot KPI pagination did not complete after ${maxPages} pages.`);
+    }
+    return {
+      available_components: finalPage.available_components ?? undefined,
+      entries,
+      features: finalPage.features,
+      total_flaws_processed: finalPage.total_flaws_processed,
+    };
   }
 
   /**
