@@ -3,6 +3,7 @@
 ## [Unreleased]
 ### Added
 * Provide conflict handling solutions for flaw affects operations (`OSIDB-5794`)
+* Show whether each affect was created by a user or by automation, with a provenance badge in the Label column and a sortable, filterable Provenance column (`OSIDB-5421`)
 
 ## [2026.11.2]
 ### Fixed
