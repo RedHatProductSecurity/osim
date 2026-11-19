@@ -1,4 +1,4 @@
-import { ref, type ComponentPublicInstance, type Ref } from 'vue';
+import { nextTick, ref, type ComponentPublicInstance, type Ref } from 'vue';
 
 import { mount, VueWrapper, flushPromises } from '@vue/test-utils';
 import { describe, it, expect, vi } from 'vitest';
@@ -7,6 +7,9 @@ import { useSearchParams } from '@/composables/useSearchParams';
 import { useFlawsFetching } from '@/composables/useFlawsFetching';
 
 import FlawSearchView from '@/views/FlawSearchView.vue';
+import { recordView } from '@/services/telemetryRecorder';
+
+vi.mock('@/services/telemetryRecorder', () => ({ recordView: vi.fn() }));
 
 const mountFlawSearchView = (): VueWrapper<ComponentPublicInstance
   & Partial<{
@@ -93,6 +96,52 @@ describe('flawSearchView', () => {
       query: 'some advanced query',
       order: 'cve_id,updated_dt',
     });
+  });
+
+  it('records view ready only once per search, not for load more', async () => {
+    const isLoading = ref(false);
+    vi.mocked(useFlawsFetching).mockReturnValue({
+      ...useFlawsFetching(),
+      isLoading,
+    });
+    const callbacks: FrameRequestCallback[] = [];
+    const animationFrame = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((callback) => {
+      callbacks.push(callback);
+      return callbacks.length;
+    });
+    const wrapper = mountFlawSearchView();
+    const finishRender = async () => {
+      await nextTick();
+      await nextTick();
+      while (callbacks.length) callbacks.shift()!(0);
+    };
+
+    try {
+      wrapper.vm.setTableFilters!(ref({ order: 'created_dt' }));
+      await nextTick();
+      isLoading.value = true;
+      await nextTick();
+      isLoading.value = false;
+      await finishRender();
+      expect(recordView).toHaveBeenCalledTimes(1);
+
+      isLoading.value = true;
+      await nextTick();
+      isLoading.value = false;
+      await finishRender();
+      expect(recordView).toHaveBeenCalledTimes(1);
+
+      wrapper.vm.setTableFilters!(ref({ order: 'updated_dt' }));
+      await nextTick();
+      isLoading.value = true;
+      await nextTick();
+      isLoading.value = false;
+      await finishRender();
+      expect(recordView).toHaveBeenCalledTimes(2);
+    } finally {
+      wrapper.unmount();
+      animationFrame.mockRestore();
+    }
   });
 
   it('should call loadMoreFlaws when fetchMoreFlaws is called', async () => {
