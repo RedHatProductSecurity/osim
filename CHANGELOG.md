@@ -3,7 +3,10 @@
 ## [Unreleased]
 ### Added
 * Provide conflict handling solutions for flaw affects operations (`OSIDB-5794`)
-* Show whether each affect was created by a user or by automation, with a provenance badge in the Label column and a sortable, filterable Provenance column (`OSIDB-5421`)
+* Show whether each affect was created by a user or by automation in a sortable, filterable Provenance column (`OSIDB-5421`)
+
+### Fixed
+* Show the Provenance column for users with saved affects-table settings (`OSIDB-5421`)
 
 ## [2026.11.2]
 ### Fixed
@@ -19,7 +22,6 @@
 * BU labels can no longer be added or removed. You can still change the contributor (`OSIDB-5841`)
 
 ### Fixed
-* Show the Provenance column for users who saved their affects-table settings before it existed, instead of hiding it beyond the actions column, and render the badge inside the Label column as an icon-only marker (`OSIDB-5421`)
 * Refresh forwarded OSIDB access tokens before KPI requests so date-range and filter changes continue working after token expiry, and identify failed sources with actionable errors and explicit incomplete-result states (`AEGIS-547`)
 * Keep the flaw page from scrolling to the bottom when an Aegis suggestion tooltip opens (`OSIDB-5844`)
 
