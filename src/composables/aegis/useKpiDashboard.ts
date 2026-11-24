@@ -7,8 +7,8 @@ import type {
 } from '@/types/aegisAI';
 import { AegisAIService } from '@/services/AegisAIService';
 import {
-  botObservations, canonicalKpiFeature, compareKpiVersions, completeKpiWeeks,
-  feedbackObservations, KpiFeatureLabels, kpiWeek,
+  botObservations, canonicalKpiFeature, compareKpiVersions,
+  feedbackObservations, KpiFeatureLabels,
 } from '@/utils/kpi';
 
 function httpStatusOf(reason: unknown): number | undefined {
@@ -58,7 +58,9 @@ export function useKpiDashboard() {
   const toDate = ref('');
   const feedback = ref<AegisKpiMetrics>({});
   const bot = ref<AegisBotKpiMetrics | null>(null);
-  const botProgress = ref<{ received: null | number; selected: null | number }>({ received: 0, selected: null });
+  const botProgress = ref<{ pages: number; received: null | number; selected: null | number }>(
+    { pages: 0, received: 0, selected: null },
+  );
   const botLoading = ref(false);
   const feedbackLoading = ref(false);
   const botComplete = ref(false);
@@ -71,10 +73,13 @@ export function useKpiDashboard() {
   const availableVersions = ref<string[]>([]);
   const availableComponents = ref<string[]>(['kernel']);
   const availableFeatures = ref(Object.keys(KpiFeatureLabels));
-  const availableWeeks = ref<string[]>([]);
   const service = new AegisAIService();
   let requestId = 0;
   let controller: AbortController | undefined;
+  // Delivered pages of the current bot run, keyed by their unique delivery
+  // page_id: discovery and deferred responses never publish a snapshot, and
+  // the resolved run's final snapshot repeats the last page_id.
+  let botPageIds = new Set<string>();
   onUnmounted(() => {
     requestId++;
     controller?.abort();
@@ -108,19 +113,13 @@ export function useKpiDashboard() {
       ...Object.keys(feedback.value).map(canonicalKpiFeature),
       ...Object.keys(bot.value?.features ?? {}).map(canonicalKpiFeature),
     ])];
-    // Retain loaded history so narrowing a window cannot move its range handles
-    // or prevent expanding back to the original scope.
-    availableWeeks.value = completeKpiWeeks([...new Set([
-      ...availableWeeks.value,
-      ...feedbackMetrics.flatMap(value => value.entries.map(entry => kpiWeek(entry.datetime))),
-      ...(bot.value?.entries.map(entry => kpiWeek(entry.datetime)) ?? []),
-    ].filter((week): week is string => week !== null))]);
   }
 
   function resetResults() {
     feedback.value = {};
     bot.value = null;
-    botProgress.value = { received: 0, selected: null };
+    botProgress.value = { pages: 0, received: 0, selected: null };
+    botPageIds = new Set();
     botComplete.value = false;
     botCacheStatus.value = null;
     cacheStatusError.value = null;
@@ -133,9 +132,12 @@ export function useKpiDashboard() {
   function publishBot(metrics: AegisBotKpiMetrics, id: number) {
     if (id !== requestId) return;
     bot.value = metrics;
+    const { delivery } = metrics;
+    if (delivery && delivery.selection_complete !== false) botPageIds.add(delivery.page_id);
     botProgress.value = {
-      received: metrics.delivery?.received_flaws ?? null,
-      selected: metrics.delivery?.selection_complete === false ? null : metrics.delivery?.selected_flaws ?? null,
+      pages: botPageIds.size,
+      received: delivery?.received_flaws ?? null,
+      selected: delivery && delivery.selection_complete !== false ? delivery.selected_flaws ?? null : null,
     };
     if (!loadedSources.value.includes('osidb-bot')) loadedSources.value.push('osidb-bot');
     collectOptions();
@@ -244,7 +246,6 @@ export function useKpiDashboard() {
     availableVersions,
     availableComponents,
     availableFeatures,
-    availableWeeks,
     observations,
     refresh,
     toggleVersion,

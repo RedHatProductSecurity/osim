@@ -5,50 +5,48 @@ import { VueUiXy } from 'vue-data-ui/vue-ui-xy';
 
 import { useKpiDashboard } from '@/composables/aegis/useKpiDashboard';
 
+import { BOT_KPI_MAX_FLAWS_PER_PAGE } from '@/services/AegisAIService';
 import {
-  canonicalKpiFeature, kpiFeatureLabel, kpiHistory, kpiVersionLabel, parseKpiDate, summarizeKpi,
+  canonicalKpiFeature, kpiFeatureLabel, kpiHistory, kpiSourceLabel, kpiVersionLabel, parseKpiDate,
+  summarizeKpi,
 } from '@/utils/kpi';
 import { createKpiCsv, downloadKpiCsv } from '@/utils/kpiReport';
 
 const {
-  availableComponents, availableFeatures, availableVersions, availableWeeks,
+  availableComponents, availableFeatures, availableVersions,
   bot, botCacheStatus, botIncomplete, botLoading, botProgress,
   cacheStatusError, clearFilters, component, errors, feature, feedbackLoading, fromDate,
   invalidRange, loadedSources, loading, observations, refresh, toDate, toggleVersion, versions,
 } = useKpiDashboard();
 
 const allSourcesFailed = computed(() => !loading.value && errors.value.length > 0 && !loadedSources.value.length);
-// Refresh state of the osidb-bot KPI cache for the current selection. The
-// counts are selection-scoped and intentionally not tied to
-// total_flaws_processed, which counts only bot-processed flaws.
-const botCacheBadge = computed(() => {
+// The delivery run's selected_flaws is authoritative once selection discovery
+// completes; until then the cache-status selection total is the same flaw
+// population and serves as the progress total.
+const botSelectedTotal = computed(() =>
+  botProgress.value.selected ?? botCacheStatus.value?.total_flaws_selected ?? null);
+const botCacheStatusText = computed(() => {
   const status = botCacheStatus.value;
   if (!status) return null;
-  if (!status.total_flaws_selected) {
-    return {
-      class: 'bg-secondary',
-      text: 'Cache empty',
-      title: 'No flaws match the current selection.',
-    };
-  }
-  if (!status.stale_count) {
-    return {
-      class: 'bg-success',
-      text: `Cache up to date (${status.total_flaws_selected} flaws)`,
-      title: 'Cached data covers every selected flaw.',
-    };
-  }
-  return {
-    class: 'bg-warning text-dark',
-    text: `Cache ${status.fresh_count}/${status.total_flaws_selected} fresh`,
-    title: `${status.stale_count} flaws refresh on the next osidb-bot metrics load: `
-    + `${status.uncached_count} uncached, ${status.outdated_count} changed in OSIDB.`,
-  };
+  if (!status.total_flaws_selected) return 'No flaws match the current selection.';
+  if (!status.stale_count) return `All ${status.total_flaws_selected} selected flaws are cached fresh.`;
+  return `${status.stale_count} of ${status.total_flaws_selected} selected flaws are not cached fresh `
+    + `(${status.uncached_count} uncached, ${status.outdated_count} changed in OSIDB).`;
 });
 const botProgressPercent = computed(() => {
-  const { received, selected } = botProgress.value;
+  const { received } = botProgress.value;
+  const selected = botSelectedTotal.value;
   return selected !== null && received !== null
     ? selected === 0 ? 100 : Math.min(100, Math.round((received / selected) * 100))
+    : null;
+});
+// Delivered pages and their estimated total, only once the run's selection is
+// known: deferrals, retries, and short pages make the total approximate.
+const botPageEstimate = computed(() => {
+  const { pages } = botProgress.value;
+  const selected = botSelectedTotal.value;
+  return selected !== null && selected > 0 && pages > 0
+    ? { delivered: pages, estimated: Math.ceil(selected / BOT_KPI_MAX_FLAWS_PER_PAGE) }
     : null;
 });
 const history = computed(() => kpiHistory(observations.value));
@@ -89,26 +87,6 @@ function downloadReport() {
 
 function applyComponent(event: Event) {
   component.value = (event.target as HTMLInputElement).value.trim();
-}
-
-const rangeStart = computed(() => {
-  if (!fromDate.value) return 0;
-  const index = availableWeeks.value.findIndex(week =>
-    parseKpiDate(week).endOf('week').toISODate()! >= fromDate.value);
-  return index < 0 ? Math.max(0, availableWeeks.value.length - 1) : index;
-});
-const rangeEnd = computed(() => {
-  if (!toDate.value) return availableWeeks.value.length - 1;
-  const index = availableWeeks.value.findIndex(week => week > toDate.value);
-  return index < 0 ? availableWeeks.value.length - 1 : Math.max(0, index - 1);
-});
-
-function changeRange(event: Event, edge: 'end' | 'start') {
-  const index = Number((event.target as HTMLInputElement).value);
-  const week = availableWeeks.value[index];
-  if (!week) return;
-  if (edge === 'start') fromDate.value = index === 0 ? '' : week;
-  else toDate.value = index === availableWeeks.value.length - 1 ? '' : parseKpiDate(week).endOf('week').toISODate()!;
 }
 </script>
 
@@ -193,45 +171,23 @@ function changeRange(event: Event, edge: 'end' | 'start') {
         Clear Version Filters
       </button>
     </section>
-    <fieldset v-if="availableWeeks.length > 1" class="mb-3" :disabled="loading || invalidRange">
-      <legend class="h5">History window</legend>
-      <div class="row">
-        <div class="col-md-6">
-          <label for="kpi-range-start">Start: {{ fromDate || 'All earlier dates' }}</label>
-          <input
-            id="kpi-range-start"
-            type="range"
-            class="form-range"
-            min="0"
-            :max="rangeEnd"
-            :value="rangeStart"
-            @change="changeRange($event, 'start')"
-          />
-        </div>
-        <div class="col-md-6">
-          <label for="kpi-range-end">Through: {{ toDate || 'All later dates' }}</label>
-          <input
-            id="kpi-range-end"
-            type="range"
-            class="form-range"
-            :min="rangeStart"
-            :max="availableWeeks.length - 1"
-            :value="rangeEnd"
-            @change="changeRange($event, 'end')"
-          />
-        </div>
-      </div>
-    </fieldset>
     <p v-if="invalidRange" role="alert">The start date must be on or before the end date.</p>
     <p v-if="feedbackLoading" role="status">Loading feedback metrics…</p>
     <div v-if="botLoading" class="mb-3">
       <span role="status">
         Loading osidb-bot metrics…
-        <template v-if="botProgress.selected !== null">
-          {{ botProgress.received }} / {{ botProgress.selected }} flaws received
+        <template v-if="botProgress.received !== null && botSelectedTotal !== null">
+          {{ botProgress.received }} / {{ botSelectedTotal }} flaws received
         </template>
         <template v-else-if="botProgress.received === 0">0 flaws received; determining selected total…</template>
+        <template v-else-if="botSelectedTotal !== null">
+          Received flaw count unavailable from this server ({{ botSelectedTotal }} flaws selected).
+        </template>
         <template v-else>Received flaw count unavailable from this server.</template>
+        <template v-if="botPageEstimate">
+          · page {{ botPageEstimate.delivered }} of ~{{ botPageEstimate.estimated }}
+        </template>
+        <template v-if="botCacheStatusText">{{ botCacheStatusText }}</template>
         <template v-if="bot?.delivery?.deferred">Aegis deferred this page; continuing automatically…</template>
       </span>
       <div
@@ -243,30 +199,32 @@ function changeRange(event: Event, edge: 'end' | 'start') {
         aria-valuemax="100"
       >
         <div
+          v-if="botProgressPercent !== null"
           class="progress-bar progress-bar-striped progress-bar-animated"
-          :style="{ width: `${botProgressPercent ?? 100}%` }"
-        ><template v-if="botProgressPercent !== null">{{ botProgressPercent }}%</template></div>
+          :style="{ width: `${botProgressPercent}%` }"
+        >{{ botProgressPercent }}%</div>
+        <div v-else class="progress-bar kpi-progress-indeterminate"></div>
       </div>
     </div>
     <p v-if="botIncomplete" role="status" class="alert alert-warning">
       Incomplete osidb-bot metrics:
-      <template v-if="botProgress.selected !== null">
-        {{ botProgress.received }} / {{ botProgress.selected }} selected flaws received.
+      <template v-if="botProgress.received !== null && botSelectedTotal !== null">
+        {{ botProgress.received }} / {{ botSelectedTotal }} selected flaws received.
       </template>
       <template v-else-if="bot?.delivery?.selection_complete === false">
         Selection discovery is still in progress; 0 flaws received.
       </template>
       <template v-else>The server does not report how many selected flaws have been received.</template>
       Charts and totals cover only received data.
+      <template v-if="!botLoading && botCacheStatusText">
+        Cache status when the run started: {{ botCacheStatusText }}
+      </template>
       <template v-if="bot?.aggregates_available === false">
         Aggregate bot metrics are unavailable until loading completes.
       </template>
       <template v-if="!botLoading">Select Refresh to start a new run.</template>
     </p>
-    <p v-if="botCacheBadge" role="status">
-      <span class="badge" :class="botCacheBadge.class" :title="botCacheBadge.title">{{ botCacheBadge.text }}</span>
-    </p>
-    <p v-else-if="cacheStatusError" role="alert" class="alert alert-warning">{{ cacheStatusError }}</p>
+    <p v-if="cacheStatusError" role="alert" class="alert alert-warning">{{ cacheStatusError }}</p>
     <div v-if="errors.length" role="alert" class="alert alert-warning">
       <h2 class="h5">{{ allSourcesFailed ? 'KPI metrics unavailable' : 'Incomplete KPI results' }}</h2>
       <p v-if="allSourcesFailed">Neither feedback nor osidb-bot metrics loaded. No KPI totals are available.</p>
@@ -315,7 +273,8 @@ function changeRange(event: Event, edge: 'end' | 'start') {
         <h3 class="h5">By Source</h3>
         <ul>
           <li v-for="metrics in perSource" :key="metrics.source">
-            {{ metrics.source }}: {{ percentage(metrics.percentage) }} ({{ metrics.accepted }} / {{ metrics.total }})
+            {{ kpiSourceLabel(metrics.source) }}: {{ percentage(metrics.percentage) }}
+            ({{ metrics.accepted }} / {{ metrics.total }})
           </li>
         </ul>
       </template>
@@ -350,3 +309,27 @@ function changeRange(event: Event, edge: 'end' | 'start') {
     </div>
   </main>
 </template>
+
+<style scoped>
+.kpi-progress-indeterminate {
+  position: relative;
+  width: 30%;
+  animation: kpi-progress-slide 1.5s ease-in-out infinite;
+}
+
+@keyframes kpi-progress-slide {
+  from {
+    left: -30%;
+  }
+
+  to {
+    left: 100%;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .kpi-progress-indeterminate {
+    animation: none;
+  }
+}
+</style>
