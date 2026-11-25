@@ -548,7 +548,7 @@ describe('aegisAIService', () => {
             entries: [botEntry('CVE-2026-0001')],
             features: {},
             next_cursor: 'CVE-2026-0002',
-            progress: { complete: false, refreshed_flaws: 1, selected_flaws: 4 },
+            progress: { complete: false, delivered_flaws: 1, selected_flaws: 4 },
             total_flaws_processed: 0,
           });
         }
@@ -557,7 +557,7 @@ describe('aegisAIService', () => {
             available_components: ['openssl'],
             entries: [botEntry('CVE-2026-0103')],
             features: finalFeatures,
-            progress: { complete: true, refreshed_flaws: 4, selected_flaws: 4 },
+            progress: { complete: true, delivered_flaws: 4, selected_flaws: 4 },
             total_flaws_processed: 4,
           });
         }
@@ -565,34 +565,34 @@ describe('aegisAIService', () => {
           entries: [botEntry('CVE-2026-0101'), botEntry('CVE-2026-0102')],
           features: {},
           next_cursor: 'CVE-2026-0102',
-          progress: { complete: false, refreshed_flaws: 2, selected_flaws: 4 },
+          progress: { complete: false, delivered_flaws: 2, selected_flaws: 4 },
           total_flaws_processed: 0,
         });
       }));
       return { releaseSupersededPage, requests };
     }
 
-    it('requests 400-flaw pages by cursor, accumulating every entry into the final aggregate', async () => {
+    it('requests 1000-flaw pages by cursor, accumulating every entry into the final aggregate', async () => {
       const requests = serveBotPages({
         '': {
           entries: [botEntry('CVE-2026-0001'), botEntry('CVE-2026-0002')],
           features: {},
           next_cursor: 'CVE-2026-0003',
-          progress: { complete: false, refreshed_flaws: 2, selected_flaws: 5 },
+          progress: { complete: false, delivered_flaws: 2, selected_flaws: 5 },
           total_flaws_processed: 0,
         },
         'CVE-2026-0003': {
           entries: [botEntry('CVE-2026-0003'), botEntry('CVE-2026-0004')],
           features: {},
           next_cursor: 'CVE-2026-0005',
-          progress: { complete: false, refreshed_flaws: 4, selected_flaws: 5 },
+          progress: { complete: false, delivered_flaws: 4, selected_flaws: 5 },
           total_flaws_processed: 0,
         },
         'CVE-2026-0005': {
           available_components: ['kernel', 'openssl'],
           entries: [botEntry('CVE-2026-0005')],
           features: finalFeatures,
-          progress: { complete: true, refreshed_flaws: 5, selected_flaws: 5 },
+          progress: { complete: true, delivered_flaws: 5, selected_flaws: 5 },
           total_flaws_processed: 5,
         },
       });
@@ -610,7 +610,7 @@ describe('aegisAIService', () => {
       expect(requests[0].searchParams.has('cursor')).toBe(false);
       for (const url of requests) {
         expect(url.searchParams.get('detail')).toBe('true');
-        expect(url.searchParams.get('limit')).toBe('400');
+        expect(url.searchParams.get('limit')).toBe('1000');
         expect(url.searchParams.has('max_refresh_secs')).toBe(false);
         expect(url.searchParams.has('delivery')).toBe(false);
         expect(url.searchParams.has('run_id')).toBe(false);
@@ -636,7 +636,7 @@ describe('aegisAIService', () => {
           entries: [botEntry('CVE-2026-0001')],
           features: {},
           next_cursor: 'CVE-2026-0002',
-          progress: { complete: false, refreshed_flaws: 1, selected_flaws: 2 },
+          progress: { complete: false, delivered_flaws: 1, selected_flaws: 2 },
           total_flaws_processed: 0,
         },
         'CVE-2026-0002': {
@@ -727,7 +727,7 @@ describe('aegisAIService', () => {
             entries: [botEntry('CVE-2026-0001')],
             features: {},
             next_cursor: 'CVE-2026-0002',
-            progress: { complete: false, refreshed_flaws: 1, selected_flaws: 2 },
+            progress: { complete: false, delivered_flaws: 1, selected_flaws: 2 },
             total_flaws_processed: 0,
           })));
 
@@ -756,14 +756,14 @@ describe('aegisAIService', () => {
             available_components: ['kernel'],
             entries: [botEntry('CVE-2026-0002')],
             features: finalFeatures,
-            progress: { complete: true, refreshed_flaws: 2, selected_flaws: 2 },
+            progress: { complete: true, delivered_flaws: 2, selected_flaws: 2 },
             total_flaws_processed: 2,
           })
           : HttpResponse.json({
             entries: [botEntry('CVE-2026-0001')],
             features: {},
             next_cursor: 'CVE-2026-0002',
-            progress: { complete: false, refreshed_flaws: 1, selected_flaws: 2 },
+            progress: { complete: false, delivered_flaws: 1, selected_flaws: 2 },
             total_flaws_processed: 0,
           });
       }));
@@ -859,7 +859,7 @@ describe('aegisAIService', () => {
         available_components: ['openssl'],
         entries: [botEntry('CVE-2026-0101'), botEntry('CVE-2026-0102'), botEntry('CVE-2026-0103')],
         features: finalFeatures,
-        progress: { complete: true, refreshed_flaws: 4, selected_flaws: 4 },
+        progress: { complete: true, delivered_flaws: 4, selected_flaws: 4 },
         total_flaws_processed: 4,
       });
       expect(requests.filter(url => url.searchParams.get('component') === 'openssl')).toHaveLength(2);
@@ -900,7 +900,7 @@ describe('aegisAIService', () => {
           entries: [botEntry('CVE-2026-0001')],
           features: {},
           next_cursor: 'CVE-2026-0002',
-          progress: { complete: false, refreshed_flaws: 1, selected_flaws: 2 },
+          progress: { complete: false, delivered_flaws: 1, selected_flaws: 2 },
           total_flaws_processed: 0,
         },
         'CVE-2026-0002': {
@@ -1039,6 +1039,125 @@ describe('aegisAIService', () => {
       controller.abort();
 
       await expect(service.getBotKpiCacheStatus(undefined, controller.signal))
+        .rejects.toMatchObject({ name: 'AbortError' });
+      expect(requests).toEqual([]);
+      consoleSpy.mockRestore();
+    });
+  });
+
+  describe('refreshBotKpiCache', () => {
+    let accessToken: string;
+
+    beforeEach(() => {
+      accessToken = encodeJWT({ exp: Math.floor(Date.now() / 1000) + 3600, user_id: 1337 });
+      useAuthStore().accessToken = accessToken;
+    });
+
+    const cacheStatus: AegisBotKpiCacheStatus = {
+      fresh_count: 3,
+      outdated_count: 1,
+      stale_count: 2,
+      total_flaws_selected: 5,
+      uncached_count: 1,
+    };
+    const cacheRefreshUrl = `${mockBaseUrl}/analysis/kpi/osidb-bot/cache-refresh`;
+
+    it('sends only the component filter on an authenticated no-store POST without a body', async () => {
+      const requests: Request[] = [];
+      server.use(http.post(cacheRefreshUrl, async ({ request }) => {
+        requests.push(request);
+        expect(request.method).toBe('POST');
+        expect(await request.text()).toBe('');
+        const params = new URL(request.url).searchParams;
+        expect(params.get('component')).toBe('kernel & core');
+        for (const param of [
+          'feature',
+          'detail',
+          'aegis_version',
+          'recorded_after',
+          'recorded_before',
+          'changed_after',
+          'changed_before',
+          'delivery',
+          'limit',
+          'cursor',
+          'run_id',
+        ]) {
+          expect(params.has(param)).toBe(false);
+        }
+        expect(request.headers.get('Authorization')).toBe(`Bearer ${accessToken}`);
+        expect(request.credentials).toBe('include');
+        expect(request.cache).toBe('no-store');
+        return HttpResponse.json(cacheStatus);
+      }));
+
+      await expect(service.refreshBotKpiCache('kernel & core')).resolves.toEqual(cacheStatus);
+      expect(requests).toHaveLength(1);
+    });
+
+    it('omits the query string entirely without a component filter', async () => {
+      server.use(http.post(cacheRefreshUrl, ({ request }) => {
+        expect(new URL(request.url).search).toBe('');
+        return HttpResponse.json(cacheStatus);
+      }));
+
+      await expect(service.refreshBotKpiCache()).resolves.toEqual(cacheStatus);
+    });
+
+    it('retries unmarked 503 responses three times before failing', async () => {
+      const requests: Request[] = [];
+      server.use(http.post(cacheRefreshUrl, ({ request }) => {
+        requests.push(request);
+        return HttpResponse.json({ detail: 'Unable to connect to OSIDB.' }, { status: 503 });
+      }));
+      const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+      await expect(service.refreshBotKpiCache('kernel')).rejects.toMatchObject({
+        message: expect.stringContaining('Unable to connect to OSIDB.'),
+        response: { status: 503 },
+      });
+      expect(requests).toHaveLength(4);
+      expect(new Set(requests.map(request => request.url)).size).toBe(1);
+      expect(requests.every(request => request.cache === 'no-store')).toBe(true);
+      consoleSpy.mockRestore();
+    });
+
+    it('stops retrying once the backend marks its retry budget exhausted', async () => {
+      const requests: Request[] = [];
+      server.use(http.post(cacheRefreshUrl, ({ request }) => {
+        requests.push(request);
+        return HttpResponse.json({ detail: 'Unavailable', retry_exhausted: true }, { status: 503 });
+      }));
+      const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+      await expect(service.refreshBotKpiCache()).rejects.toMatchObject({ response: { status: 503 } });
+      expect(requests).toHaveLength(1);
+      consoleSpy.mockRestore();
+    });
+
+    it('propagates non-retryable failures', async () => {
+      server.use(http.post(cacheRefreshUrl, () =>
+        HttpResponse.json({ detail: 'Cache refresh failed' }, { status: 500 })));
+      const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+      await expect(service.refreshBotKpiCache()).rejects.toMatchObject({
+        message: expect.stringContaining('Cache refresh failed'),
+        response: { status: 500 },
+      });
+      consoleSpy.mockRestore();
+    });
+
+    it('does not send an already-aborted request', async () => {
+      const requests: Request[] = [];
+      server.use(http.post(cacheRefreshUrl, ({ request }) => {
+        requests.push(request);
+        return HttpResponse.json(cacheStatus);
+      }));
+      const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const controller = new AbortController();
+      controller.abort();
+
+      await expect(service.refreshBotKpiCache(undefined, controller.signal))
         .rejects.toMatchObject({ name: 'AbortError' });
       expect(requests).toEqual([]);
       consoleSpy.mockRestore();

@@ -205,9 +205,11 @@ function retryDelay(attempt: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
-// Maximum flaws requested per delivered osidb-bot KPI page. The backend's
-// refresh-time budget can end a page early, so pages may deliver fewer flaws.
-export const BOT_KPI_MAX_FLAWS_PER_PAGE = 400;
+// The requested osidb-bot KPI page size. The server serves exactly this
+// many flaws per page -- the honest limit -- so this is the round-trip
+// lever: 1000 (the server's hard cap) trades larger responses for far
+// fewer requests on large selections.
+export const BOT_KPI_MAX_FLAWS_PER_PAGE = 1000;
 
 export class AegisAIService {
   // Monotonic id of the latest bot KPI fetch: starting a new one supersedes
@@ -254,7 +256,7 @@ export class AegisAIService {
       if (fetchId !== this.botKpiFetchId) throw new Error('osidb-bot KPI fetch was superseded by a newer request.');
       const data = result.data as AegisBotKpiPage;
       const snapshot = delivery.accept(data);
-      if (data.progress) onProgress?.(data.progress.refreshed_flaws, data.progress.selected_flaws);
+      if (data.progress) onProgress?.(data.progress.delivered_flaws, data.progress.selected_flaws);
       options.onSnapshot?.(snapshot);
       nextCursor = continuation(data);
       if (!nextCursor) return snapshot;
@@ -262,7 +264,7 @@ export class AegisAIService {
     throw new Error('osidb-bot KPI pagination did not complete after 200 pages.');
   }
 
-  private async fetchKpi(config: AegisAIGetFetchOptions) {
+  private async fetchKpi(config: AegisAIGetFetchOptions | AegisAIPostFetchOptions) {
     for (let attempt = 0; ; attempt++) {
       config.signal?.throwIfAborted();
       try {
@@ -461,6 +463,26 @@ export class AegisAIService {
       return result.data;
     } catch (error) {
       console.error('AegisAIService::getKpiMetrics() Error:', error);
+      throw error;
+    }
+  }
+
+  /** Advance the osidb-bot KPI cache refresh by one server-side bounded
+   * slice and return the post-slice counts. Polling this method drains the
+   * backlog at the client's pace: every call makes progress and the poll
+   * rate bounds the OSIDB load. */
+  async refreshBotKpiCache(component?: string, signal?: AbortSignal): Promise<AegisBotKpiCacheStatus> {
+    try {
+      const result = await this.fetchKpi({
+        method: 'POST',
+        url: '/analysis/kpi/osidb-bot/cache-refresh',
+        params: { component },
+        signal,
+      });
+
+      return result.data;
+    } catch (error) {
+      console.error('AegisAIService::refreshBotKpiCache() Error:', error);
       throw error;
     }
   }
