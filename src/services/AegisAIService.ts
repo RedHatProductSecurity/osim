@@ -227,7 +227,7 @@ export class AegisAIService {
   }
 
   private async fetchBotKpiPage(
-    query: AegisKpiQuery, options: AegisBotKpiOptions, cursor: null | string,
+    query: AegisKpiQuery, options: AegisBotKpiOptions, lastCve: null | string,
   ) {
     return this.fetchKpi({
       method: 'GET',
@@ -235,7 +235,7 @@ export class AegisAIService {
       signal: options.signal,
       params: {
         ...query,
-        cursor: cursor ?? undefined,
+        last_cve: lastCve ?? undefined,
         detail: true,
         limit: BOT_KPI_MAX_FLAWS_PER_PAGE,
       },
@@ -247,18 +247,18 @@ export class AegisAIService {
     onProgress?: AegisBotKpiProgressCallback,
   ): Promise<AegisBotKpiMetrics> {
     const delivery = createKpiDelivery();
-    let nextCursor: null | string = null;
+    let nextLastCve: null | string = null;
     for (let pages = 0; pages < 200; pages++) {
       options.signal?.throwIfAborted();
-      const result = await this.fetchBotKpiPage(query, options, nextCursor);
+      const result = await this.fetchBotKpiPage(query, options, nextLastCve);
       options.signal?.throwIfAborted();
       if (fetchId !== this.botKpiFetchId) throw new Error('osidb-bot KPI fetch was superseded by a newer request.');
       const data = result.data as AegisBotKpiPage;
       const snapshot = delivery.accept(data);
       if (data.progress) onProgress?.(data.progress.delivered_flaws, data.progress.selected_flaws);
       options.onSnapshot?.(snapshot);
-      nextCursor = continuation(data);
-      if (!nextCursor) return snapshot;
+      nextLastCve = continuation(data);
+      if (!nextLastCve) return snapshot;
     }
     throw new Error('osidb-bot KPI pagination did not complete after 200 pages.');
   }

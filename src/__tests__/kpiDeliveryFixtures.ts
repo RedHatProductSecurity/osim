@@ -31,14 +31,14 @@ export const botFeatures: Record<string, AegisBotFeatureKpi> = {
   },
 };
 
-// One page of the cursor-paginated osidb-bot KPI protocol: `entries` covers
+// One page of the last_cve-paginated osidb-bot KPI protocol: `entries` covers
 // only this page's slice of the selection, `lastCve` (the CVE ID of the last
 // flaw delivered by this page) continues the run (null ends it), and
 // `progress` reports the cumulative delivery and cache-freshness counts over
 // the whole selection (`refreshed_flaws` grows page by page as each page
 // refreshes its own slice, and `complete` marks that refresh, not the
 // delivery, so it is true from the first page of a fully warm run while
-// cursors remain). Pages serve exactly the requested limit of flaws; a
+// last_cve values remain). Pages serve exactly the requested limit of flaws; a
 // selection that fits one page is served as a single final page with no
 // continuation.
 export function botPage(

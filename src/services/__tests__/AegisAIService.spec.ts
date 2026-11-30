@@ -513,15 +513,15 @@ describe('aegisAIService', () => {
       },
     };
 
-    // Serves pages keyed by the cursor that requests them ('' for the first
+    // Serves pages keyed by the last_cve that requests them ('' for the first
     // page) and records every request URL for parameter assertions.
-    function serveBotPages(pagesByCursor: Record<string, AegisBotKpiPage>) {
+    function serveBotPages(pagesByLastCve: Record<string, AegisBotKpiPage>) {
       const requests: URL[] = [];
       server.use(http.get(`${mockBaseUrl}/analysis/kpi/osidb-bot`, ({ request }) => {
         const url = new URL(request.url);
         requests.push(url);
-        const page = pagesByCursor[url.searchParams.get('cursor') ?? ''];
-        if (!page) return HttpResponse.json({ detail: 'unexpected cursor' }, { status: 400 });
+        const page = pagesByLastCve[url.searchParams.get('last_cve') ?? ''];
+        if (!page) return HttpResponse.json({ detail: 'unexpected last_cve' }, { status: 400 });
         return HttpResponse.json(page);
       }));
       return requests;
@@ -539,7 +539,7 @@ describe('aegisAIService', () => {
         const url = new URL(request.url);
         requests.push(url);
         if (url.searchParams.get('component') === 'kernel') {
-          if (url.searchParams.has('cursor')) {
+          if (url.searchParams.has('last_cve')) {
             return HttpResponse.json({ detail: 'superseded page 2 must not be requested' }, { status: 400 });
           }
           await supersededPageGate;
@@ -551,7 +551,7 @@ describe('aegisAIService', () => {
             total_flaws_processed: 0,
           });
         }
-        if (url.searchParams.get('cursor') === 'CVE-2026-0102') {
+        if (url.searchParams.get('last_cve') === 'CVE-2026-0102') {
           return HttpResponse.json({
             available_components: ['openssl'],
             entries: [botEntry('CVE-2026-0103')],
@@ -571,7 +571,7 @@ describe('aegisAIService', () => {
       return { releaseSupersededPage, requests };
     }
 
-    it('requests 1000-flaw pages by cursor, accumulating every entry into the final aggregate', async () => {
+    it('requests 1000-flaw pages by last_cve, accumulating every entry into the final aggregate', async () => {
       const requests = serveBotPages({
         '': {
           entries: [botEntry('CVE-2026-0001'), botEntry('CVE-2026-0002')],
@@ -606,7 +606,7 @@ describe('aegisAIService', () => {
       });
 
       expect(requests).toHaveLength(3);
-      expect(requests[0].searchParams.has('cursor')).toBe(false);
+      expect(requests[0].searchParams.has('last_cve')).toBe(false);
       for (const url of requests) {
         expect(url.searchParams.get('detail')).toBe('true');
         expect(url.searchParams.get('limit')).toBe('1000');
@@ -618,8 +618,8 @@ describe('aegisAIService', () => {
         expect(url.searchParams.get('recorded_after')).toBe('2026-09-01T00:00:00Z');
         expect(url.searchParams.get('recorded_before')).toBe('2026-09-30T23:59:59.999Z');
       }
-      expect(requests[1].searchParams.get('cursor')).toBe('CVE-2026-0003');
-      expect(requests[2].searchParams.get('cursor')).toBe('CVE-2026-0005');
+      expect(requests[1].searchParams.get('last_cve')).toBe('CVE-2026-0003');
+      expect(requests[2].searchParams.get('last_cve')).toBe('CVE-2026-0005');
       expect(result.entries.map(entry => entry.cve_id)).toEqual([
         'CVE-2026-0001', 'CVE-2026-0002', 'CVE-2026-0003', 'CVE-2026-0004', 'CVE-2026-0005',
       ]);
@@ -665,7 +665,7 @@ describe('aegisAIService', () => {
 
       await expect(service.getBotKpiMetrics()).resolves.toEqual(legacy);
       expect(requests).toHaveLength(1);
-      expect(requests[0].searchParams.has('cursor')).toBe(false);
+      expect(requests[0].searchParams.has('last_cve')).toBe(false);
       expect(onBotKpiProgress).not.toHaveBeenCalled();
     });
 
@@ -720,7 +720,7 @@ describe('aegisAIService', () => {
 
     it('rejects a later page failure while publishing usable legacy partial details', async () => {
       server.use(http.get(`${mockBaseUrl}/analysis/kpi/osidb-bot`, ({ request }) =>
-        new URL(request.url).searchParams.has('cursor')
+        new URL(request.url).searchParams.has('last_cve')
           ? HttpResponse.json({ detail: 'Flaw refresh failed' }, { status: 500 })
           : HttpResponse.json({
             entries: [botEntry('CVE-2026-0001')],
@@ -741,16 +741,16 @@ describe('aegisAIService', () => {
       expect(service.isFetching.value).toBe(false);
     });
 
-    it('retries a transient OSIDB outage on the same cursor and completes', async () => {
+    it('retries a transient OSIDB outage on the same last_cve and completes', async () => {
       const requests: URL[] = [];
       let osidbOutages = 2;
       server.use(http.get(`${mockBaseUrl}/analysis/kpi/osidb-bot`, ({ request }) => {
         const url = new URL(request.url);
         requests.push(url);
-        if (url.searchParams.has('cursor') && osidbOutages-- > 0) {
+        if (url.searchParams.has('last_cve') && osidbOutages-- > 0) {
           return HttpResponse.json({ detail: 'Unable to connect to OSIDB.' }, { status: 503 });
         }
-        return url.searchParams.has('cursor')
+        return url.searchParams.has('last_cve')
           ? HttpResponse.json({
             available_components: ['kernel'],
             entries: [botEntry('CVE-2026-0002')],
@@ -771,9 +771,9 @@ describe('aegisAIService', () => {
 
       const result = await service.getBotKpiMetrics();
 
-      // The failing page was re-requested at the same cursor, not skipped, and
+      // The failing page was re-requested at the same last_cve, not skipped, and
       // its entries appear exactly once in the accumulated result.
-      expect(requests.map(url => url.searchParams.get('cursor'))).toEqual([
+      expect(requests.map(url => url.searchParams.get('last_cve'))).toEqual([
         null, 'CVE-2026-0002', 'CVE-2026-0002', 'CVE-2026-0002',
       ]);
       expect(result.entries.map(entry => entry.cve_id)).toEqual(['CVE-2026-0001', 'CVE-2026-0002']);

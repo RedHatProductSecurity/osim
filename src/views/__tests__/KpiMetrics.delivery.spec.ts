@@ -113,7 +113,7 @@ describe('rendered KPI pagination with real service and HTTP', () => {
     const lastGate = gate();
     // A fully warm 2000-flaw selection: the first 1000-flaw page already
     // reports the whole selection refreshed, but the run only ends when the
-    // last page arrives without a cursor.
+    // last page arrives without a last_cve.
     const warmProgress = { complete: true, delivered_flaws: 2000, refreshed_flaws: 2000, selected_flaws: 2000 };
     const firstEntries = botEntries(1, 1000);
     const lastEntries = botEntries(1001, 1000);
@@ -148,7 +148,7 @@ describe('rendered KPI pagination with real service and HTTP', () => {
     expect(wrapper.get('[data-testid="processed-flaws"]').text()).toContain('2000 processed flaws');
     expect(wrapper.find('[role="progressbar"]').exists()).toBe(false);
     expect(wrapper.text()).not.toContain('flaws received');
-    expect(new URL(requests[1].url).searchParams.get('cursor')).toBe('warm-2');
+    expect(new URL(requests[1].url).searchParams.get('last_cve')).toBe('warm-2');
     expect(requests).toHaveLength(2);
   });
 
@@ -167,7 +167,7 @@ describe('rendered KPI pagination with real service and HTTP', () => {
     server.use(
       http.get(`${baseUrl}/analysis/kpi/osidb-bot`, async ({ request }) => {
         botRequests.push(request);
-        if (new URL(request.url).searchParams.get('cursor')) return HttpResponse.json(second);
+        if (new URL(request.url).searchParams.get('last_cve')) return HttpResponse.json(second);
         await firstPageGate.promise;
         return HttpResponse.json(first);
       }),
@@ -272,7 +272,7 @@ describe('rendered KPI pagination with real service and HTTP', () => {
     server.use(
       http.get(`${baseUrl}/analysis/kpi/cve`, () => HttpResponse.json(feedback)),
       http.get(`${baseUrl}/analysis/kpi/osidb-bot`, async ({ request }) => {
-        if (new URL(request.url).searchParams.get('cursor') !== 'page-2') return HttpResponse.json(first);
+        if (new URL(request.url).searchParams.get('last_cve') !== 'page-2') return HttpResponse.json(first);
         await secondPageGate.promise;
         return HttpResponse.json(second);
       }),

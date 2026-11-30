@@ -23,7 +23,7 @@ function servePages(pages: AegisBotKpiPage[]) {
   return requests;
 }
 
-describe('osidb-bot KPI cursor pagination over HTTP', () => {
+describe('osidb-bot KPI last_cve pagination over HTTP', () => {
   let service: AegisAIService;
   let consoleError: ReturnType<typeof vi.spyOn>;
 
@@ -40,7 +40,7 @@ describe('osidb-bot KPI cursor pagination over HTTP', () => {
     consoleError.mockRestore();
   });
 
-  it('chains cursors into cumulative snapshots and an authoritative final aggregate', async () => {
+  it('chains last_cve values into cumulative snapshots and an authoritative final aggregate', async () => {
     const firstEntries = [botEntry('CVE-2026-1000'), botEntry('CVE-2026-1000', 'cwe')];
     const secondEntries = [botEntry('CVE-2026-1001')];
     const lastEntries = [botEntry('CVE-2026-1002')];
@@ -67,7 +67,7 @@ describe('osidb-bot KPI cursor pagination over HTTP', () => {
 
     const result = await service.getBotKpiMetrics({ component: 'kernel' }, { onSnapshot });
 
-    expect(requests.map(request => new URL(request.url).searchParams.get('cursor')))
+    expect(requests.map(request => new URL(request.url).searchParams.get('last_cve')))
       .toEqual([null, 'opaque/+?=first', 'opaque/+?=last']);
     for (const request of requests) {
       const params = new URL(request.url).searchParams;
@@ -109,7 +109,7 @@ describe('osidb-bot KPI cursor pagination over HTTP', () => {
 
   it('captures the progress hook when the fetch starts', async () => {
     servePages([
-      botPage([], 'cursor-2', { complete: false, delivered_flaws: 1, selected_flaws: 2 }),
+      botPage([], 'last-cve-2', { complete: false, delivered_flaws: 1, selected_flaws: 2 }),
       botPage([], null, null, { features: botFeatures, total_flaws_processed: 1 }),
     ]);
     const originalHook = vi.fn();
@@ -140,7 +140,7 @@ describe('osidb-bot KPI cursor pagination over HTTP', () => {
       total_flaws_processed: 1,
     });
     expect(requests).toHaveLength(1);
-    expect(new URL(requests[0].url).searchParams.has('cursor')).toBe(false);
+    expect(new URL(requests[0].url).searchParams.has('last_cve')).toBe(false);
     expect(onSnapshot).toHaveBeenCalledExactlyOnceWith(result);
     expect(service.onBotKpiProgress).not.toHaveBeenCalled();
   });
@@ -167,7 +167,7 @@ describe('osidb-bot KPI cursor pagination over HTTP', () => {
     const result = await service.getBotKpiMetrics({}, { onSnapshot });
 
     expect(requests).toHaveLength(2);
-    expect(requests.map(request => new URL(request.url).searchParams.get('cursor')))
+    expect(requests.map(request => new URL(request.url).searchParams.get('last_cve')))
       .toEqual([null, 'warm-2']);
     for (const request of requests) {
       expect(new URL(request.url).searchParams.get('limit')).toBe('1000');
@@ -196,7 +196,7 @@ describe('osidb-bot KPI cursor pagination over HTTP', () => {
     expect(onBotKpiProgress.mock.calls).toEqual([[2000, 2000], [2000, 2000]]);
   });
 
-  it('follows cursors while each page refreshes its own slice of the selection', async () => {
+  it('follows last_cve values while each page refreshes its own slice of the selection', async () => {
     // A 2400-flaw selection with 800 stale flaws: every page serves exactly
     // the requested 1000-flaw limit and refreshes its own slice (400 stale
     // flaws sit in the first page's slice, 400 in the second's), so the
@@ -223,7 +223,7 @@ describe('osidb-bot KPI cursor pagination over HTTP', () => {
 
     const result = await service.getBotKpiMetrics({}, { onSnapshot });
 
-    expect(requests.map(request => new URL(request.url).searchParams.get('cursor')))
+    expect(requests.map(request => new URL(request.url).searchParams.get('last_cve')))
       .toEqual([null, 'CVE-2026-1000', 'CVE-2026-2000']);
     expect(result).toEqual({
       available_components: ['kernel'],
@@ -237,7 +237,7 @@ describe('osidb-bot KPI cursor pagination over HTTP', () => {
   });
 
   it('rejects a later page whose entries is not an array before publishing it', async () => {
-    const first = botPage([botEntry('CVE-2026-1000')], 'cursor-2');
+    const first = botPage([botEntry('CVE-2026-1000')], 'last-cve-2');
     servePages([first, { features: {}, total_flaws_processed: 3 }]);
     const onSnapshot = vi.fn();
     await expect(service.getBotKpiMetrics({}, { onSnapshot })).rejects.toThrow(
@@ -249,11 +249,11 @@ describe('osidb-bot KPI cursor pagination over HTTP', () => {
   });
 
   it.each([
-    { name: 'an empty string', cursor: '' },
-    { name: 'a non-string value', cursor: 42 },
-  ])('rejects $name as a continuation without requesting the next page', async ({ cursor }) => {
-    const first = botPage([botEntry('CVE-2026-1000')], 'cursor-2');
-    const invalid = botPage([botEntry('CVE-2026-1001')], cursor as unknown as string);
+    { name: 'an empty string', lastCve: '' },
+    { name: 'a non-string value', lastCve: 42 },
+  ])('rejects $name as a continuation without requesting the next page', async ({ lastCve }) => {
+    const first = botPage([botEntry('CVE-2026-1000')], 'last-cve-2');
+    const invalid = botPage([botEntry('CVE-2026-1001')], lastCve as unknown as string);
     const requests = servePages([first, invalid]);
     const onSnapshot = vi.fn();
     await expect(service.getBotKpiMetrics({}, { onSnapshot })).rejects.toThrow(
@@ -321,7 +321,7 @@ describe('osidb-bot KPI cursor pagination over HTTP', () => {
     const requests: Request[] = [];
     server.use(http.get(botUrl, ({ request }) => {
       requests.push(request);
-      return new URL(request.url).searchParams.has('cursor')
+      return new URL(request.url).searchParams.has('last_cve')
         ? HttpResponse.json({ detail: 'Run no longer available' }, { status })
         : HttpResponse.json(partial);
     }));
@@ -333,7 +333,7 @@ describe('osidb-bot KPI cursor pagination over HTTP', () => {
     }));
     server.use(http.get(botUrl, ({ request }) => {
       requests.push(request);
-      expect(new URL(request.url).searchParams.has('cursor')).toBe(false);
+      expect(new URL(request.url).searchParams.has('last_cve')).toBe(false);
       return HttpResponse.json(finalPage);
     }));
     await expect(service.getBotKpiMetrics()).resolves.toMatchObject({ entries: [] });
@@ -431,13 +431,13 @@ describe('osidb-bot KPI cursor pagination over HTTP', () => {
     expect(requests).toEqual([]);
   });
 
-  it('resets the retry budget per page and uses 250/500/1000ms backoffs on the same cursor', async () => {
+  it('resets the retry budget per page and uses 250/500/1000ms backoffs on the same last_cve', async () => {
     const requests: Request[] = [];
     const timeout = vi.spyOn(globalThis, 'setTimeout');
     server.use(http.get(botUrl, ({ request }) => {
       requests.push(request);
       if (requests.length % 4 !== 0) return HttpResponse.text('Retry', { status: 503 });
-      return HttpResponse.json(new URL(request.url).searchParams.has('cursor')
+      return HttpResponse.json(new URL(request.url).searchParams.has('last_cve')
         ? botPage([botEntry('CVE-2026-1000')], null, null, { features: botFeatures, total_flaws_processed: 1 })
         : botPage([], 'opaque'));
     }));
@@ -447,7 +447,7 @@ describe('osidb-bot KPI cursor pagination over HTTP', () => {
       expect(timeout.mock.calls.filter(([, ms]) => [250, 500, 1000].includes(Number(ms))).map(([, ms]) => ms))
         .toEqual([250, 500, 1000, 250, 500, 1000]);
       const params = requests.slice(4).map(request => new URL(request.url).searchParams);
-      expect(params.every(value => value.get('cursor') === 'opaque')).toBe(true);
+      expect(params.every(value => value.get('last_cve') === 'opaque')).toBe(true);
     } finally {
       timeout.mockRestore();
     }
