@@ -38,19 +38,23 @@ export const botFeatures: Record<string, AegisBotFeatureKpi> = {
 // the whole selection (`refreshed_flaws` grows page by page as each page
 // refreshes its own slice, and `complete` marks that refresh, not the
 // delivery, so it is true from the first page of a fully warm run while
-// last_cve values remain). Pages serve exactly the requested limit of flaws; a
-// selection that fits one page is served as a single final page with no
-// continuation.
+// last_cve values remain). `selectionId` fingerprints the selection revision
+// the page was served from; the client echoes it back on continuations so a
+// run stays pinned to one selection. Pages serve exactly the requested limit
+// of flaws; a selection that fits one page is served as a single final page
+// with no continuation.
 export function botPage(
   entries: AegisBotKpiEntry[],
   lastCve: null | string,
   progress?: AegisBotKpiProgress | null,
   overrides: Partial<AegisBotKpiPage> = {},
+  selectionId?: null | string,
 ): AegisBotKpiPage {
   return {
     entries,
     features: {},
     last_cve: lastCve,
+    selection_id: selectionId ?? undefined,
     progress: progress ?? undefined,
     total_flaws_processed: 0,
     ...overrides,

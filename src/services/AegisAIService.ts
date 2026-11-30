@@ -189,6 +189,15 @@ function isRetryableKpiError(error: unknown): boolean {
   return status === 503 && data?.retry_exhausted !== true;
 }
 
+// The server answers 409 only when the selection a run pinned via
+// selection_id is no longer cached; the run must restart from scratch.
+function isKpiSelectionRestart(error: unknown): boolean {
+  if (!error || typeof error !== 'object' || !('response' in error)) return false;
+  const response = (error as { response?: unknown }).response;
+  if (!response || typeof response !== 'object') return false;
+  return (response as { status?: unknown }).status === 409;
+}
+
 function retryDelay(attempt: number, signal?: AbortSignal): Promise<void> {
   signal?.throwIfAborted();
   return new Promise((resolve, reject) => {
@@ -227,7 +236,8 @@ export class AegisAIService {
   }
 
   private async fetchBotKpiPage(
-    query: AegisKpiQuery, options: AegisBotKpiOptions, lastCve: null | string,
+    query: AegisKpiQuery, options: AegisBotKpiOptions,
+    lastCve: null | string, selectionId?: null | string,
   ) {
     return this.fetchKpi({
       method: 'GET',
@@ -236,6 +246,7 @@ export class AegisAIService {
       params: {
         ...query,
         last_cve: lastCve ?? undefined,
+        selection_id: selectionId ?? undefined,
         detail: true,
         limit: BOT_KPI_MAX_FLAWS_PER_PAGE,
       },
@@ -246,17 +257,39 @@ export class AegisAIService {
     query: AegisKpiQuery, options: AegisBotKpiOptions, fetchId: number,
     onProgress?: AegisBotKpiProgressCallback,
   ): Promise<AegisBotKpiMetrics> {
+    for (let run = 0; ; run++) {
+      try {
+        return await this.fetchBotKpiPages(query, options, fetchId, onProgress);
+      } catch (error) {
+        if (!isKpiSelectionRestart(error)) throw error;
+        // The server dropped the selection this run was pinned to (newer
+        // selections displaced it); one fresh start is bounded and cheap
+        // when the cache is warm. A second restart means the selection is
+        // churning faster than a run can finish.
+        if (run > 0) {
+          throw new Error('The osidb-bot KPI selection kept changing. Select Refresh.');
+        }
+      }
+    }
+  }
+
+  private async fetchBotKpiPages(
+    query: AegisKpiQuery, options: AegisBotKpiOptions, fetchId: number,
+    onProgress?: AegisBotKpiProgressCallback,
+  ): Promise<AegisBotKpiMetrics> {
     const delivery = createKpiDelivery();
     let nextLastCve: null | string = null;
+    let selectionId: null | string = null;
     for (let pages = 0; pages < 200; pages++) {
       options.signal?.throwIfAborted();
-      const result = await this.fetchBotKpiPage(query, options, nextLastCve);
+      const result = await this.fetchBotKpiPage(query, options, nextLastCve, selectionId);
       options.signal?.throwIfAborted();
       if (fetchId !== this.botKpiFetchId) throw new Error('osidb-bot KPI fetch was superseded by a newer request.');
       const data = result.data as AegisBotKpiPage;
       const snapshot = delivery.accept(data);
       if (data.progress) onProgress?.(data.progress.delivered_flaws, data.progress.selected_flaws);
       options.onSnapshot?.(snapshot);
+      selectionId = data.selection_id ?? selectionId;
       nextLastCve = continuation(data);
       if (!nextLastCve) return snapshot;
     }

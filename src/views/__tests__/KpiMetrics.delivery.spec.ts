@@ -62,8 +62,10 @@ describe('rendered KPI pagination with real service and HTTP', () => {
       http.get(`${baseUrl}/analysis/kpi/osidb-bot`, async ({ request }) => {
         const index = requests.push(request) - 1;
         await pageGates[index].promise;
+        // 410 is a terminal run expiry: unlike 409 (selection displacement,
+        // which restarts the run), it must leave the partials in place.
         return index === 2
-          ? HttpResponse.json({ detail: 'Run invalidated' }, { status: 409 })
+          ? HttpResponse.json({ detail: 'Run invalidated' }, { status: 410 })
           : HttpResponse.json(pages[index]);
       }),
       http.get(`${baseUrl}/analysis/kpi/cve`, async () => {
@@ -106,6 +108,82 @@ describe('rendered KPI pagination with real service and HTTP', () => {
     expect(button('Download CSV').attributes('disabled')).toBeDefined();
     expect(wrapper.find('[role="progressbar"]').exists()).toBe(false);
     expect(requests).toHaveLength(3);
+  });
+
+  it('restarts a displaced pinned run and resumes delivery from an empty snapshot', async () => {
+    const run1Gate = gate();
+    const displacementGate = gate();
+    const run2Gate = gate();
+    const finalGate = gate();
+    // Run 1 delivers 2 of 3 flaws before its pinned selection is displaced
+    // (409); the restarted run re-delivers the whole selection from scratch
+    // under a new selection_id, so the delivery bar falls back before the
+    // run completes without run 1's entries.
+    const run1First = botPage(
+      [botEntry('CVE-2026-1000'), botEntry('CVE-2026-1001')],
+      'run-1-last',
+      { complete: false, delivered_flaws: 2, selected_flaws: 3 },
+      {},
+      'selection-1',
+    );
+    const run2First = botPage(
+      [botEntry('CVE-2026-2000')],
+      'run-2-last',
+      { complete: false, delivered_flaws: 1, selected_flaws: 3 },
+      {},
+      'selection-2',
+    );
+    const run2Last = botPage(
+      [botEntry('CVE-2026-2001'), botEntry('CVE-2026-2002')],
+      null,
+      { complete: true, delivered_flaws: 3, selected_flaws: 3 },
+      { features: botFeatures, total_flaws_processed: 3 },
+      'selection-2',
+    );
+    const pageGates = [run1Gate, displacementGate, run2Gate, finalGate];
+    const responses = [
+      () => HttpResponse.json(run1First),
+      () => HttpResponse.json({ detail: 'Selection no longer cached' }, { status: 409 }),
+      () => HttpResponse.json(run2First),
+      () => HttpResponse.json(run2Last),
+    ];
+    const requests: Request[] = [];
+    server.use(
+      http.get(`${baseUrl}/analysis/kpi/osidb-bot`, async ({ request }) => {
+        const index = requests.push(request) - 1;
+        await pageGates[index].promise;
+        return responses[index]();
+      }),
+      http.get(`${baseUrl}/analysis/kpi/cve`, () => HttpResponse.json(feedback)),
+    );
+    wrapper = mountWithConfig(KpiMetrics, {}, [pinia]);
+    await vi.waitFor(() => expect(requests).toHaveLength(1));
+    run1Gate.resolve();
+    await vi.waitFor(() => expect(wrapper!.text()).toContain('2 / 3 flaws received'));
+    expect(wrapper.get('[role="progressbar"]').attributes('aria-valuenow')).toBe('67');
+    displacementGate.resolve();
+    await vi.waitFor(() => expect(requests).toHaveLength(3));
+    // The displaced continuation carried the pin; the restart begins clean.
+    expect(new URL(requests[1].url).searchParams.get('selection_id')).toBe('selection-1');
+    const restart = new URL(requests[2].url).searchParams;
+    expect(restart.has('last_cve')).toBe(false);
+    expect(restart.has('selection_id')).toBe(false);
+    run2Gate.resolve();
+    await vi.waitFor(() => expect(wrapper!.text()).toContain('1 / 3 flaws received'));
+    expect(wrapper.get('[role="progressbar"]').attributes('aria-valuenow')).toBe('33');
+    finalGate.resolve();
+    await vi.waitFor(() => expect(wrapper!.text()).toContain('Combined Acceptance Rate'));
+    // Only the restarted run's three entries are counted alongside the one
+    // feedback observation: run 1's entries are not duplicated into the
+    // completed report.
+    expect(wrapper.get('[data-testid="overall-rate"]').text()).toContain('4 of 4');
+    expect(wrapper.text()).toContain('Automated (OSIDB Bot): 100.0% (3 / 3)');
+    expect(wrapper.get('[data-testid="processed-flaws"]').text()).toContain('3 processed flaws');
+    expect(wrapper.text()).not.toContain('flaws received');
+    expect(wrapper.text()).not.toContain('could not be loaded');
+    expect(wrapper.find('[role="progressbar"]').exists()).toBe(false);
+    expect(button('Download CSV').attributes('disabled')).toBeUndefined();
+    expect(requests).toHaveLength(4);
   });
 
   it('streams a fully cached run as warm pages without mistaking complete progress for delivery', async () => {

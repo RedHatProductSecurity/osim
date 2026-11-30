@@ -613,6 +613,8 @@ describe('aegisAIService', () => {
         expect(url.searchParams.has('max_refresh_secs')).toBe(false);
         expect(url.searchParams.has('delivery')).toBe(false);
         expect(url.searchParams.has('run_id')).toBe(false);
+        // Pages that carry no selection_id must not echo one back.
+        expect(url.searchParams.has('selection_id')).toBe(false);
         expect(url.searchParams.get('component')).toBe('kernel');
         expect(url.searchParams.getAll('aegis_version')).toEqual(['0.9.2']);
         expect(url.searchParams.get('recorded_after')).toBe('2026-09-01T00:00:00Z');

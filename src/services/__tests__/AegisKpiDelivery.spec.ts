@@ -107,6 +107,47 @@ describe('osidb-bot KPI last_cve pagination over HTTP', () => {
     });
   });
 
+  it('echoes the selection_id captured from the first page on every continuation', async () => {
+    const requests = servePages([
+      botPage([botEntry('CVE-2026-1000')], 'opaque-1', null, {}, 'selection-7'),
+      botPage([botEntry('CVE-2026-1001')], 'opaque-2', null, {}, 'selection-7'),
+      botPage([botEntry('CVE-2026-1002')], null, null, { features: botFeatures, total_flaws_processed: 3 },
+        'selection-7'),
+    ]);
+
+    await expect(service.getBotKpiMetrics()).resolves.toMatchObject({ total_flaws_processed: 3 });
+
+    expect(requests.map((request) => {
+      const params = new URL(request.url).searchParams;
+      return [params.get('last_cve'), params.get('selection_id')];
+    })).toEqual([
+      [null, null],
+      ['opaque-1', 'selection-7'],
+      ['opaque-2', 'selection-7'],
+    ]);
+  });
+
+  it('keeps echoing the selection_id from the first page that carried one when later pages omit it', async () => {
+    const requests = servePages([
+      botPage([botEntry('CVE-2026-1000')], 'opaque-1'),
+      botPage([botEntry('CVE-2026-1001')], 'opaque-2', null, {}, 'selection-9'),
+      botPage([botEntry('CVE-2026-1002')], 'opaque-3'),
+      botPage([botEntry('CVE-2026-1003')], null, null, { features: botFeatures, total_flaws_processed: 4 }),
+    ]);
+
+    await expect(service.getBotKpiMetrics()).resolves.toMatchObject({ total_flaws_processed: 4 });
+
+    expect(requests.map((request) => {
+      const params = new URL(request.url).searchParams;
+      return [params.get('last_cve'), params.get('selection_id')];
+    })).toEqual([
+      [null, null],
+      ['opaque-1', null],
+      ['opaque-2', 'selection-9'],
+      ['opaque-3', 'selection-9'],
+    ]);
+  });
+
   it('captures the progress hook when the fetch starts', async () => {
     servePages([
       botPage([], 'last-cve-2', { complete: false, delivered_flaws: 1, selected_flaws: 2 }),
@@ -312,7 +353,105 @@ describe('osidb-bot KPI last_cve pagination over HTTP', () => {
     });
   });
 
-  it.each([409, 410, 500])('retains the partial snapshot on HTTP %s and restarts on request', async (status) => {
+  it('restarts a displaced pinned run once from an empty delivery', async () => {
+    // Run 1 pins selection-1 and is displaced mid-run (409); the restarted
+    // run re-requests the first page with no last_cve and no selection_id,
+    // pins selection-2 from its own first page, and delivers a complete
+    // snapshot whose entries come only from the restarted run.
+    const run1First = botPage(
+      [botEntry('CVE-2026-1000')],
+      'run-1-last',
+      { complete: false, delivered_flaws: 1, selected_flaws: 3 },
+      {},
+      'selection-1',
+    );
+    const run2First = botPage(
+      [botEntry('CVE-2026-2000')],
+      'run-2-last',
+      { complete: false, delivered_flaws: 1, selected_flaws: 3 },
+      {},
+      'selection-2',
+    );
+    const run2Last = botPage(
+      [botEntry('CVE-2026-2001')],
+      null,
+      { complete: true, delivered_flaws: 2, selected_flaws: 3 },
+      { features: botFeatures, total_flaws_processed: 2 },
+      'selection-2',
+    );
+    const responses = [
+      () => HttpResponse.json(run1First),
+      () => HttpResponse.json({ detail: 'Selection no longer cached' }, { status: 409 }),
+      () => HttpResponse.json(run2First),
+      () => HttpResponse.json(run2Last),
+    ];
+    const requests: Request[] = [];
+    server.use(http.get(botUrl, ({ request }) => {
+      const index = requests.push(request) - 1;
+      return responses[index]?.() ?? HttpResponse.json({ detail: 'unexpected request' }, { status: 400 });
+    }));
+    const onSnapshot = vi.fn();
+    const onBotKpiProgress = vi.fn();
+    service.onBotKpiProgress = onBotKpiProgress;
+
+    const result = await service.getBotKpiMetrics({}, { onSnapshot });
+
+    expect(requests.map((request) => {
+      const params = new URL(request.url).searchParams;
+      return [params.get('last_cve'), params.get('selection_id')];
+    })).toEqual([
+      [null, null],
+      ['run-1-last', 'selection-1'],
+      [null, null],
+      ['run-2-last', 'selection-2'],
+    ]);
+    expect(result).toEqual({
+      entries: [botEntry('CVE-2026-2000'), botEntry('CVE-2026-2001')],
+      features: botFeatures,
+      progress: { complete: true, delivered_flaws: 2, selected_flaws: 3 },
+      total_flaws_processed: 2,
+    });
+    // The restarted delivery begins from empty: its first snapshot holds only
+    // the restarted run's own first page, never run 1's entries.
+    const snapshots = onSnapshot.mock.calls.map(([metrics]) => metrics);
+    expect(snapshots.map(metrics => metrics.entries)).toEqual([
+      [botEntry('CVE-2026-1000')],
+      [botEntry('CVE-2026-2000')],
+      [botEntry('CVE-2026-2000'), botEntry('CVE-2026-2001')],
+    ]);
+    expect(onBotKpiProgress.mock.calls).toEqual([[1, 3], [1, 3], [2, 3]]);
+  });
+
+  it('rejects with a Select Refresh error when the selection is displaced twice', async () => {
+    const run1First = botPage([botEntry('CVE-2026-1000')], 'run-1-last', null, {}, 'selection-1');
+    const run2First = botPage([botEntry('CVE-2026-2000')], 'run-2-last', null, {}, 'selection-2');
+    const responses = [
+      () => HttpResponse.json(run1First),
+      () => HttpResponse.json({ detail: 'Selection no longer cached' }, { status: 409 }),
+      () => HttpResponse.json(run2First),
+      () => HttpResponse.json({ detail: 'Selection no longer cached' }, { status: 409 }),
+    ];
+    const requests: Request[] = [];
+    server.use(http.get(botUrl, ({ request }) => {
+      const index = requests.push(request) - 1;
+      return responses[index]?.() ?? HttpResponse.json({ detail: 'unexpected request' }, { status: 400 });
+    }));
+
+    const reason = await service.getBotKpiMetrics().then(() => null, (error: unknown) => error);
+
+    // A friendly Error, not the raw axios-style 409 rejection.
+    expect(reason).toBeInstanceOf(Error);
+    expect(reason).toMatchObject({ message: 'The osidb-bot KPI selection kept changing. Select Refresh.' });
+    expect(requests).toHaveLength(4);
+    // The restarted run began cleanly before being displaced in turn.
+    const restart = new URL(requests[2].url).searchParams;
+    expect(restart.has('last_cve')).toBe(false);
+    expect(restart.has('selection_id')).toBe(false);
+  });
+
+  // 409 no longer fails a run: it restarts it once (see the displacement
+  // tests above); only genuinely terminal statuses retain the partial.
+  it.each([410, 500])('retains the partial snapshot on HTTP %s and restarts on request', async (status) => {
     const partial = botPage(
       [botEntry('CVE-2026-1000')],
       'opaque',
@@ -376,7 +515,12 @@ describe('osidb-bot KPI last_cve pagination over HTTP', () => {
   }, 15000);
 
   it.each(['cve', 'osidb-bot'])('stops on backend exhaustion, auth and other HTTP errors on %s', async (endpoint) => {
-    for (const status of [503, 401, 403, 409, 410, 429, 500, 502, 504]) {
+    // 409 on osidb-bot is the selection-displacement restart signal, not a
+    // terminal error; the dedicated displacement tests above cover it.
+    const statuses = endpoint === 'cve'
+      ? [503, 401, 403, 409, 410, 429, 500, 502, 504]
+      : [503, 401, 403, 410, 429, 500, 502, 504];
+    for (const status of statuses) {
       const requests: Request[] = [];
       server.use(http.get(`${baseUrl}/analysis/kpi/${endpoint}`, ({ request }) => {
         requests.push(request);
