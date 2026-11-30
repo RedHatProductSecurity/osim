@@ -23,32 +23,16 @@ export function useAegisPendingSuggestion(
 
   const pendingEntry = computed(() => getPendingAIBotEntry(fieldName, valueRef.value));
 
-  function mirrorAppendOnFlaw(entry: AegisChangeEntry) {
-    const metadata = flaw.value.aegis_meta;
-    if (!metadata) return;
-    const entries = metadata[fieldName];
-    // The tracking store shares entry arrays with the flaw copy when both were
-    // loaded from the same fetch (setFlaw + setAegisMetadata), so appending to
-    // the store has already updated the flaw copy.
-    if (Array.isArray(entries) && entries.includes(entry)) return;
-    metadata[fieldName] ||= [];
-    metadata[fieldName].push(entry);
-  }
-
-  function mirrorRemovalOnFlaw() {
-    const metadata = flaw.value.aegis_meta;
-    if (!metadata) return;
-    const entries = metadata[fieldName];
-    if (!Array.isArray(entries) || !entries.length) return;
-    if (entries[entries.length - 1]?.type !== 'AI-Bot-Pending') return;
-    entries.pop();
-    if (!entries.length) delete metadata[fieldName];
-  }
+  /** An empty list suggestion has no value to apply; an empty string deliberately remains applicable. */
+  const hasApplicableValue = computed(() => {
+    const value = pendingEntry.value?.value;
+    return value != null && !(Array.isArray(value) && value.length === 0);
+  });
 
   /** Applies the suggested value and records an 'AI-Bot' entry superseding the pending one. */
   function accept() {
     const entry = pendingEntry.value;
-    if (!entry || entry.value == null) return;
+    if (!entry || !hasApplicableValue.value) return;
 
     valueRef.value = entry.value;
     const acceptedEntry: AegisChangeEntry = {
@@ -60,16 +44,14 @@ export function useAegisPendingSuggestion(
       data_quality: entry.data_quality,
       tools_used: entry.tools_used,
     };
-    appendAegisChangeEntry(fieldName, acceptedEntry);
-    mirrorAppendOnFlaw(acceptedEntry);
+    appendAegisChangeEntry(fieldName, acceptedEntry, flaw.value.aegis_meta);
   }
 
   /** Removes the pending entry; the removal itself is the recorded decision. */
   function reject() {
     if (!pendingEntry.value) return;
-    removePendingAIBotEntry(fieldName);
-    mirrorRemovalOnFlaw();
+    removePendingAIBotEntry(fieldName, flaw.value.aegis_meta);
   }
 
-  return { accept, pendingEntry, reject };
+  return { accept, hasApplicableValue, pendingEntry, reject };
 }

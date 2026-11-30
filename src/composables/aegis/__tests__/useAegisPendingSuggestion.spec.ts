@@ -101,6 +101,11 @@ describe('useAegisPendingSuggestion pending detection', () => {
     expect(pendingEntry.value).toBeNull();
   });
 
+  it('hides an empty-list suggestion when the current list is already empty', () => {
+    tracking.setAegisMetadata({ components: [{ ...structuredClone(pending), value: [] }] });
+    expect(usePendingField('components', []).pendingEntry.value).toBeNull();
+  });
+
   it('compares list suggestions by content', () => {
     const listPending = { ...structuredClone(pending), value: ['openssl', 'libxml2'] };
     tracking.setAegisMetadata({ components: [listPending] });
@@ -190,9 +195,28 @@ describe('useAegisPendingSuggestion accept', () => {
     expect(tracking.getAegisMetadata().impact).toHaveLength(1);
   });
 
+  it('exposes no applicable value without a pending suggestion', () => {
+    const { hasApplicableValue } = usePendingField('impact', 'CRITICAL');
+    expect(hasApplicableValue.value).toBe(false);
+  });
+
+  it.each<[string, AegisChangeEntry, boolean]>([
+    ['a normal value', structuredClone(pending), true],
+    ['an empty string', { ...structuredClone(pending), value: '' }, true],
+    ['a non-empty list value', { ...structuredClone(pending), value: ['openssl', 'libxml2'] }, true],
+    ['an empty list value', { ...structuredClone(pending), value: [] }, false],
+    ['a missing value', { ...structuredClone(pending), value: undefined }, false],
+    ['a null value', { ...structuredClone(pending), value: null } as unknown as AegisChangeEntry, false],
+  ])('flags whether a pending suggestion with %s has a value to apply', (_label, entry, applicable) => {
+    tracking.setAegisMetadata({ impact: [structuredClone(entry)] });
+    const { hasApplicableValue } = usePendingField('impact', 'CRITICAL');
+    expect(hasApplicableValue.value).toBe(applicable);
+  });
+
   it.each<[string, AegisChangeEntry]>([
     ['a missing value', { ...structuredClone(pending), value: undefined }],
     ['a null value', { ...structuredClone(pending), value: null } as unknown as AegisChangeEntry],
+    ['an empty list value', { ...structuredClone(pending), value: [] }],
   ])('does nothing when the pending suggestion has %s to apply', (_label, entry) => {
     tracking.setAegisMetadata({ impact: [structuredClone(entry)] });
     const { accept, pendingEntry, valueRef } = usePendingField('impact', 'CRITICAL');
@@ -201,6 +225,20 @@ describe('useAegisPendingSuggestion accept', () => {
     expect(valueRef.value).toBe('CRITICAL');
     expect(pendingEntry.value).toEqual(entry);
     expect(tracking.getAegisMetadata().impact).toEqual([entry]);
+  });
+
+  it('still applies an empty-string suggestion value', () => {
+    const emptyStringPending = { ...structuredClone(pending), value: '' };
+    tracking.setAegisMetadata({ impact: [emptyStringPending] });
+    const { accept, pendingEntry, valueRef } = usePendingField('impact', 'CRITICAL');
+    accept();
+
+    expect(valueRef.value).toBe('');
+    expect(pendingEntry.value).toBeNull();
+    expect(tracking.getAegisMetadata().impact).toEqual([
+      emptyStringPending,
+      expect.objectContaining({ type: 'AI-Bot', value: '' }),
+    ]);
   });
 
   it('records the accepted decision once even when the flaw metadata is decoupled from the tracking store', () => {
@@ -268,6 +306,17 @@ describe('useAegisPendingSuggestion reject', () => {
     reject();
 
     expect(tracking.getAegisMetadata().impact).toHaveLength(1);
+  });
+
+  it('still removes an empty-list pending suggestion', () => {
+    tracking.setAegisMetadata({ components: [{ ...structuredClone(pending), value: [] }] });
+    const { pendingEntry, reject, valueRef } = usePendingField('components', ['openssl']);
+    reject();
+
+    expect(pendingEntry.value).toBeNull();
+    expect(valueRef.value).toEqual(['openssl']);
+    expect(tracking.getAegisMetadata().components).toBeUndefined();
+    expect(tracking.hasAegisChanges()).toBe(false);
   });
 
   it('removes the pending entry from the loaded flaw aegis_meta so the decision is saved', () => {

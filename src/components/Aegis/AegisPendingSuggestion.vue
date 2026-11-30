@@ -11,6 +11,7 @@ import {
 } from '@/composables/aegis/useAegisMetadataTracking';
 
 import { useToastStore } from '@/stores/ToastStore';
+import { escapeHtmlText } from '@/utils/helpers';
 
 const props = defineProps<{
   fieldName: string;
@@ -30,6 +31,7 @@ const toastStore = useToastStore();
 
 const {
   accept: acceptSuggestion,
+  hasApplicableValue,
   pendingEntry,
   reject: rejectSuggestion,
 } = useAegisPendingSuggestion(props.fieldName, modelValue as Ref<null | string | string[] | undefined>);
@@ -101,17 +103,7 @@ const suggestionTooltipText = computed(() => {
 
 const hasCopiedTooltipText = computed(() => copiedTooltipText.value === suggestionTooltipText.value);
 
-const safeTooltipText = computed(() => {
-  const text = suggestionTooltipText.value;
-  if (!text) return '';
-  return text
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#x27;')
-    .replace(/\n/g, '<br>');
-});
+const safeTooltipText = computed(() => escapeHtmlText(suggestionTooltipText.value));
 
 async function copySuggestionTooltip() {
   const text = suggestionTooltipText.value;
@@ -202,8 +194,8 @@ function handleReject() {
             ref="acceptButton"
             type="button"
             class="btn btn-sm btn-success m-0"
-            :disabled="pendingEntry?.value == null"
-            :title="pendingEntry?.value == null ? 'No suggested value to apply' : 'Apply the suggested value'"
+            :disabled="!hasApplicableValue"
+            :title="hasApplicableValue ? 'Apply the suggested value' : 'No suggested value to apply'"
             @click.stop="handleAccept"
           >
             Accept

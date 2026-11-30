@@ -299,6 +299,22 @@ describe('valueless pending suggestions', () => {
     expect(wrapper.get(rejectSelector).attributes('disabled')).toBeUndefined();
   });
 
+  it('disables the accept button for a pending suggestion with an empty list value', async () => {
+    tracking.setAegisMetadata({
+      components: [{ ...structuredClone(pending), value: [] }],
+    });
+    const wrapper = mountSuggestion({ fieldName: 'components', modelValue: null });
+    const tooltip = await openTooltip(wrapper);
+
+    const accept = wrapper.get(acceptDisabledSelector);
+    expect(accept.attributes('disabled')).toBeDefined();
+    expect(accept.text()).toBe('Accept');
+    expect(wrapper.find(acceptSelector).exists()).toBe(false);
+    expect(wrapper.get(rejectSelector).attributes('disabled')).toBeUndefined();
+    expect(tooltip.text()).toContain('Aegis-AI-Bot suggestion pending');
+    expect(tooltip.text()).not.toContain('Suggested components');
+  });
+
   it('keeps the accept button enabled for an empty-string suggestion value', async () => {
     tracking.setAegisMetadata({ impact: [{ ...structuredClone(pending), value: '' }] });
     const wrapper = mountSuggestion();
@@ -334,6 +350,24 @@ describe('valueless pending suggestions', () => {
     expect(wrapper.find(tooltipSelector).exists()).toBe(false);
     expect(wrapper.find(pendingSelector).exists()).toBe(false);
     expect(tracking.getAegisMetadata().impact).toBeUndefined();
+    expect(tracking.hasAegisChanges()).toBe(false);
+  });
+
+  it('still rejects a pending suggestion with an empty list value', async () => {
+    tracking.setAegisMetadata({
+      components: [{ ...structuredClone(pending), value: [] }],
+    });
+    const wrapper = mountSuggestion({ fieldName: 'components', modelValue: null });
+    await openTooltip(wrapper);
+
+    await wrapper.get(rejectSelector).trigger('click');
+    await nextTick();
+
+    expect(wrapper.emitted('update:field')).toBeUndefined();
+    expect(wrapper.emitted('update:modelValue')).toBeUndefined();
+    expect(wrapper.find(tooltipSelector).exists()).toBe(false);
+    expect(wrapper.find(pendingSelector).exists()).toBe(false);
+    expect(tracking.getAegisMetadata().components).toBeUndefined();
     expect(tracking.hasAegisChanges()).toBe(false);
   });
 });

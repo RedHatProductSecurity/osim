@@ -1,5 +1,7 @@
 import { ref } from 'vue';
 
+import { jsonEquals } from '@/utils/helpers';
+
 import type { ZodFlawHistoryItemType, AegisChangeType } from '../../types/zodFlaw';
 import type { AegisChangeEntry, AegisMetadata, AegisSuggestionMetadata } from '../../types/aegisAI';
 
@@ -74,9 +76,10 @@ function matchesCurrentValue(
   entryValue: null | string | string[] | undefined,
   currentValue: null | string | string[] | undefined,
 ): boolean {
-  // For array fields, compare arrays directly
+  // Array values compare by content including order: order is part of the
+  // stored value, matching how the server diffs list fields.
   if (Array.isArray(currentValue) && Array.isArray(entryValue)) {
-    return JSON.stringify(currentValue) === JSON.stringify(entryValue);
+    return jsonEquals(currentValue, entryValue);
   }
 
   // For string fields, compare strings directly
@@ -126,26 +129,50 @@ function getPendingAIBotEntry(
   return entry;
 }
 
-/**
- * Appends a complete AegisChangeEntry, preserving fields that trackAIChange
- * would drop (explanation, confidence, data_quality, tools_used).
- */
-function appendAegisChangeEntry(fieldName: string, entry: AegisChangeEntry) {
-  aegisMetadata.value[fieldName] ||= [];
-  aegisMetadata.value[fieldName].push(entry);
+function appendEntryTo(metadata: AegisMetadata, fieldName: string, entry: AegisChangeEntry) {
+  metadata[fieldName] ||= [];
+  metadata[fieldName].push(entry);
 }
 
-/**
- * Removes the field's trailing AI-Bot-Pending entry once a decision has been
- * recorded. Deletes the field key entirely if the array becomes empty.
- */
-function removePendingAIBotEntry(fieldName: string) {
-  const entries = aegisMetadata.value[fieldName];
+function removeTrailingPendingEntryFrom(metadata: AegisMetadata, fieldName: string) {
+  const entries = metadata[fieldName];
   if (!Array.isArray(entries) || !entries.length) return;
   if (entries[entries.length - 1]?.type !== 'AI-Bot-Pending') return;
 
   entries.pop();
-  if (!entries.length) delete aegisMetadata.value[fieldName];
+  if (!entries.length) delete metadata[fieldName];
+}
+
+/**
+ * Appends a complete AegisChangeEntry, preserving fields that trackAIChange
+ * would drop (explanation, confidence, data_quality, tools_used). When
+ * mirrorOn holds a second metadata object (e.g. the flaw copy), the same
+ * entry is appended there too, unless both objects share the field's entry
+ * array — then the store mutation already updated the mirror.
+ */
+function appendAegisChangeEntry(
+  fieldName: string,
+  entry: AegisChangeEntry,
+  mirrorOn?: AegisMetadata | null,
+) {
+  appendEntryTo(aegisMetadata.value, fieldName, entry);
+  if (mirrorOn && mirrorOn[fieldName] !== aegisMetadata.value[fieldName]) {
+    appendEntryTo(mirrorOn, fieldName, entry);
+  }
+}
+
+/**
+ * Removes the field's trailing AI-Bot-Pending entry once a decision has been
+ * recorded. Deletes the field key entirely if the array becomes empty. When
+ * mirrorOn holds a second metadata object (e.g. the flaw copy), the same
+ * trailing entry is removed there too, unless both objects share the field's
+ * entry array — then the store mutation already updated the mirror.
+ */
+function removePendingAIBotEntry(fieldName: string, mirrorOn?: AegisMetadata | null) {
+  removeTrailingPendingEntryFrom(aegisMetadata.value, fieldName);
+  if (mirrorOn && mirrorOn[fieldName] !== aegisMetadata.value[fieldName]) {
+    removeTrailingPendingEntryFrom(mirrorOn, fieldName);
+  }
 }
 
 function formatAegisSuggestionValue(value: unknown): string {
