@@ -1,5 +1,7 @@
 import { ref } from 'vue';
 
+import { jsonEquals } from '@/utils/helpers';
+
 import type { ZodFlawHistoryItemType, AegisChangeType } from '../../types/zodFlaw';
 import type { AegisChangeEntry, AegisMetadata, AegisSuggestionMetadata } from '../../types/aegisAI';
 
@@ -70,6 +72,20 @@ function isFieldAegisChange(historyEntry: ZodFlawHistoryItemType, fieldName: str
   return !!getFieldAegisType(historyEntry, fieldName);
 }
 
+function matchesCurrentValue(
+  entryValue: null | string | string[] | undefined,
+  currentValue: null | string | string[] | undefined,
+): boolean {
+  // Array values compare by content including order: order is part of the
+  // stored value, matching how the server diffs list fields.
+  if (Array.isArray(currentValue) && Array.isArray(entryValue)) {
+    return jsonEquals(currentValue, entryValue);
+  }
+
+  // For string fields, compare strings directly
+  return entryValue === currentValue;
+}
+
 function isFieldValueAIBot(fieldName: string, currentValue: null | string | string[] | undefined): boolean {
   const metadata = aegisMetadata.value[fieldName];
   if (!metadata?.length) return false;
@@ -79,13 +95,7 @@ function isFieldValueAIBot(fieldName: string, currentValue: null | string | stri
     // Skipped attempts never change the provenance of the applied value.
     if (entry.type === 'AI-Bot-Skipped') return false;
 
-    // For array fields, compare arrays directly
-    if (Array.isArray(currentValue) && Array.isArray(entry.value)) {
-      return JSON.stringify(currentValue) === JSON.stringify(entry.value);
-    }
-
-    // For string fields, compare strings directly
-    return entry.value === currentValue;
+    return matchesCurrentValue(entry.value, currentValue);
   });
 
   if (matchingEntries.length === 0) return false;
@@ -97,6 +107,72 @@ function isFieldValueAIBot(fieldName: string, currentValue: null | string | stri
 
 function getAIBotEntry(fieldName: string): AegisChangeEntry | undefined {
   return aegisMetadata.value[fieldName]?.findLast(entry => entry.type === 'AI-Bot');
+}
+
+/**
+ * Returns the field's trailing AI-Bot-Pending suggestion when it is still
+ * unprocessed, i.e. no later entry has superseded it and its value differs
+ * from the current field value (a matching value needs no decision).
+ */
+function getPendingAIBotEntry(
+  fieldName: string,
+  currentValue: null | string | string[] | undefined,
+): AegisChangeEntry | null {
+  const entries = aegisMetadata.value[fieldName];
+  if (!Array.isArray(entries) || !entries.length) return null;
+
+  const entry = entries[entries.length - 1];
+  if (entry?.type !== 'AI-Bot-Pending') return null;
+
+  if (matchesCurrentValue(entry.value, currentValue)) return null;
+
+  return entry;
+}
+
+function appendEntryTo(metadata: AegisMetadata, fieldName: string, entry: AegisChangeEntry) {
+  metadata[fieldName] ||= [];
+  metadata[fieldName].push(entry);
+}
+
+function removeTrailingPendingEntryFrom(metadata: AegisMetadata, fieldName: string) {
+  const entries = metadata[fieldName];
+  if (!Array.isArray(entries) || !entries.length) return;
+  if (entries[entries.length - 1]?.type !== 'AI-Bot-Pending') return;
+
+  entries.pop();
+  if (!entries.length) delete metadata[fieldName];
+}
+
+/**
+ * Appends a complete AegisChangeEntry, preserving fields that trackAIChange
+ * would drop (explanation, confidence, data_quality, tools_used). When
+ * mirrorOn holds a second metadata object (e.g. the flaw copy), the same
+ * entry is appended there too, unless both objects share the field's entry
+ * array — then the store mutation already updated the mirror.
+ */
+function appendAegisChangeEntry(
+  fieldName: string,
+  entry: AegisChangeEntry,
+  mirrorOn?: AegisMetadata | null,
+) {
+  appendEntryTo(aegisMetadata.value, fieldName, entry);
+  if (mirrorOn && mirrorOn[fieldName] !== aegisMetadata.value[fieldName]) {
+    appendEntryTo(mirrorOn, fieldName, entry);
+  }
+}
+
+/**
+ * Removes the field's trailing AI-Bot-Pending entry once a decision has been
+ * recorded. Deletes the field key entirely if the array becomes empty. When
+ * mirrorOn holds a second metadata object (e.g. the flaw copy), the same
+ * trailing entry is removed there too, unless both objects share the field's
+ * entry array — then the store mutation already updated the mirror.
+ */
+function removePendingAIBotEntry(fieldName: string, mirrorOn?: AegisMetadata | null) {
+  removeTrailingPendingEntryFrom(aegisMetadata.value, fieldName);
+  if (mirrorOn && mirrorOn[fieldName] !== aegisMetadata.value[fieldName]) {
+    removeTrailingPendingEntryFrom(mirrorOn, fieldName);
+  }
 }
 
 function formatAegisSuggestionValue(value: unknown): string {
@@ -209,6 +285,9 @@ export function useAegisMetadataTracking() {
     isFieldAegisChange,
     isFieldValueAIBot,
     getAIBotEntry,
+    getPendingAIBotEntry,
+    appendAegisChangeEntry,
+    removePendingAIBotEntry,
     getAIBotSkipTooltip,
     getAIBotTooltip,
     hasAIBotProcessing,
