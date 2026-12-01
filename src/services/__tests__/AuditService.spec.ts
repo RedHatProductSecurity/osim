@@ -1,6 +1,6 @@
 import { osidbFetch } from '@/services/OsidbAuthService';
 
-import { getFlawAuditHistory } from '../AuditService';
+import { getFlawAuditHistory, getFlawAuditHistoryCount } from '../AuditService';
 
 vi.mock('@/services/OsidbAuthService', () => ({
   osidbFetch: vi.fn(),
@@ -55,5 +55,23 @@ describe('auditService', () => {
 
     expect(result).toEqual(historyItems);
     expect(osidbFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('reads the history count without requesting history rows', async () => {
+    vi.mocked(osidbFetch).mockResolvedValue({ data: { count: 14, results: [] } } as any);
+
+    const result = await getFlawAuditHistoryCount('flaw-uuid');
+
+    expect(result).toBe(14);
+    expect(osidbFetch).toHaveBeenCalledWith({
+      method: 'get',
+      url: '/osidb/api/v1/audit',
+      params: {
+        include_relation_events: true,
+        limit: 0,
+        pgh_obj_id: 'flaw-uuid',
+        pgh_obj_model: 'osidb.Flaw',
+      },
+    });
   });
 });

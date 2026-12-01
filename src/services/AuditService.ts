@@ -1,16 +1,44 @@
 import { osidbFetch } from '@/services/OsidbAuthService';
 import type { ZodFlawHistoryItemType } from '@/types/zodFlaw';
 
+const AUDIT_URL = '/osidb/api/v1/audit';
+
+function flawAuditParams(flawId: string) {
+  return {
+    include_relation_events: true,
+    pgh_obj_id: flawId,
+    pgh_obj_model: 'osidb.Flaw',
+  };
+}
+
+// limit=0 asks AuditView for the paginated count without history rows.
+export async function getFlawAuditHistoryCount(flawId: string): Promise<number> {
+  try {
+    const response = await osidbFetch({
+      method: 'get',
+      url: AUDIT_URL,
+      params: {
+        ...flawAuditParams(flawId),
+        limit: 0,
+      },
+    });
+    const count = response?.data?.count;
+    if (typeof count !== 'number') {
+      throw new TypeError('Audit history count missing from response');
+    }
+    return count;
+  } catch (error) {
+    console.error('AuditService::getFlawAuditHistoryCount() Error fetching audit history count:', error);
+    throw error;
+  }
+}
+
 export async function getFlawAuditHistory(flawId: string): Promise<ZodFlawHistoryItemType[]> {
   try {
     const response = await osidbFetch({
       method: 'get',
-      url: '/osidb/api/v1/audit',
-      params: {
-        include_relation_events: true,
-        pgh_obj_id: flawId,
-        pgh_obj_model: 'osidb.Flaw',
-      },
+      url: AUDIT_URL,
+      params: flawAuditParams(flawId),
     });
 
     // The API returns paginated results, so we need to extract the results array
