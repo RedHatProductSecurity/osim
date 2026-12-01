@@ -1,6 +1,6 @@
 import { ref, computed } from 'vue';
 
-import { deepCopyFromRaw, unwrap, mergeBy } from '../helpers';
+import { deepCopyFromRaw, escapeHtmlText, mergeBy, unwrap } from '../helpers';
 
 describe('the unwrap function', () => {
   it('should unwrap refs', () => {
@@ -57,6 +57,30 @@ describe('the deepCopyFromRaw function', () => {
         { property: 'test2' },
       ],
     });
+  });
+});
+
+describe('the escapeHtmlText function', () => {
+  it('escapes the HTML-special characters', () => {
+    expect(escapeHtmlText('& < > " \'')).toBe('&amp; &lt; &gt; &quot; &#x27;');
+  });
+
+  it('escapes ampersands first so the entities it inserts are not escaped again', () => {
+    expect(escapeHtmlText('&lt;b&gt;')).toBe('&amp;lt;b&amp;gt;');
+  });
+
+  it('converts newlines to line breaks', () => {
+    expect(escapeHtmlText('title\nbody')).toBe('title<br>body');
+    expect(escapeHtmlText('title\n\nbody')).toBe('title<br><br>body');
+  });
+
+  it('returns an empty string for empty input', () => {
+    expect(escapeHtmlText('')).toBe('');
+  });
+
+  it('leaves plain text unchanged', () => {
+    const plain = 'Suggested impact: LOW — plain text, numbers 123, and dashes';
+    expect(escapeHtmlText(plain)).toBe(plain);
   });
 });
 

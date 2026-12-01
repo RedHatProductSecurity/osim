@@ -2,9 +2,11 @@
 
 ## [Unreleased]
 ### Added
+* Show pending Aegis AI-Bot impact suggestions with their value, explanation, and metadata, and let analysts accept or reject them from the Impact field (`OSIDB-5908`)
 * Provide conflict handling solutions for flaw affects operations (`OSIDB-5794`)
 
 ## [2026.11.2]
+
 ### Fixed
 * Do not break flaw view when an affect request fails (`OSIDB-5909`)
 

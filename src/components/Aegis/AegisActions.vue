@@ -7,6 +7,7 @@ import { onClickOutside } from '@vueuse/core';
 import { useFlaw } from '@/composables/useFlaw';
 
 import { useToastStore } from '@/stores/ToastStore';
+import { escapeHtmlText } from '@/utils/helpers';
 
 import AegisFeedbackModal from './AegisFeedbackModal.vue';
 
@@ -127,17 +128,7 @@ function handleFeedbackCancel() {
   showFeedbackModal.value = false;
 }
 
-const safeTooltipText = computed(() => {
-  const text = suggestionTooltipText.value;
-  if (!text) return '';
-  return text
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#x27;')
-    .replace(/\n/g, '<br>');
-});
+const safeTooltipText = computed(() => escapeHtmlText(suggestionTooltipText.value));
 </script>
 
 <template>

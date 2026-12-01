@@ -98,6 +98,18 @@ export function capitalize(string: string) {
   return string.charAt(0).toUpperCase() + string.slice(1);
 }
 
+/** Escapes text for safe v-html rendering, preserving line breaks. */
+export function escapeHtmlText(text: string): string {
+  if (!text) return '';
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#x27;')
+    .replace(/\n/g, '<br>');
+}
+
 type WithModuleComponent = {
   ps_component: string;
   ps_module: string;
