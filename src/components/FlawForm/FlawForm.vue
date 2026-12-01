@@ -111,7 +111,9 @@ const {
   currentlyFetchedAffectCount,
   fetchedAffectsPercentage,
   historyFetchError,
+  historyManualLoad,
   isFetchingAffects,
+  loadFlawHistory,
   totalAffectCount,
 } = useFetchFlaw();
 const { flaw, initialFlaw, isFlawUpdated } = useFlaw();
@@ -675,8 +677,10 @@ const isArrayFieldValueAIBot = (fieldName: string, currentValue: null | string[]
           <FlawHistory
             v-if="mode === 'edit'"
             :disabled="!osimRuntime.flags?.flawHistory"
+            :manualLoad="historyManualLoad"
             :history="flaw.history"
             :error="historyFetchError"
+            @loadHistory="loadFlawHistory"
           />
         </div>
       </div>

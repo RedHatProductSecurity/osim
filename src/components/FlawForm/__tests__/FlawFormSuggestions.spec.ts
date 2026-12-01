@@ -46,7 +46,9 @@ vi.mock('@/composables/useFetchFlaw', () => ({
     currentlyFetchedAffectCount: ref(0),
     fetchedAffectsPercentage: ref(0),
     historyFetchError: ref(false),
+    historyManualLoad: ref(false),
     isFetchingAffects: ref(false),
+    loadFlawHistory: vi.fn(),
     totalAffectCount: ref(0),
   }),
 }));

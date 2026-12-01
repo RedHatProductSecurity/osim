@@ -19,6 +19,11 @@ OSIM_BACKENDS_TRACKER_AUTOMANAGER="${OSIM_BACKENDS_TRACKER_AUTOMANAGER:-}"
 OSIM_BACKENDS_JIRA_DISPLAY="${OSIM_BACKENDS_JIRA_DISPLAY:-http://jira-service:8002}"
 OSIM_VERSION='{"rev":"dev","tag":"dev","timestamp":"1970-01-01T00:00:00Z"}'
 OSIM_READONLY_MODE=${OSIM_READONLY_MODE:-false}
+# Inserted raw into runtime JSON. A non-integer would make the document invalid,
+# so the app could not fall back to the default.
+if [[ ! "${OSIM_FLAG_HISTORY_AUTO_LOAD_LIMIT:-}" =~ ^[1-9][0-9]*$ ]]; then
+    OSIM_FLAG_HISTORY_AUTO_LOAD_LIMIT=200
+fi
 
 if [ -f "/osim_build.json" ]; then
     # Add the OSIM build info
