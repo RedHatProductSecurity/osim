@@ -3,7 +3,12 @@
 ## [Unreleased]
 ### Added
 * Provide conflict handling solutions for flaw affects operations (`OSIDB-5794`)
-* Show pending Aegis AI-Bot impact suggestions with their value, explanation, and metadata, and let analysts accept or reject them from the Impact field (`OSIDB-5908`)
+* Show pending Aegis AI-Bot impact suggestions with their value, explanation, and metadata, and let analysts accept or reject them from the Impact field (`OSIDB-5908`)<<<<<<< HEAD
+
+
+### Changed
+* Load osidb-bot KPI metrics directly through paginated requests that refresh their own slice of flaws server-side, replacing the separate cache drain and status requests, and follow the renamed `last_cve` continuation field (`AEGIS-550`)
+
 ## [2026.11.2]
 ### Fixed
 * Do not break flaw view when an affect request fails (`OSIDB-5909`)

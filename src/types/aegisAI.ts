@@ -186,12 +186,50 @@ export type AegisBotFeatureKpi = {
   suggested: number;
 };
 
-export type AegisBotKpiMetrics = {
-  available_components: string[];
-  entries: AegisBotKpiEntry[];
+export type AegisBotKpiProgress = {
+  complete: boolean;
+  delivered_flaws: number;
+  // Cache-freshness count over the whole selection; drives the refresh
+  // indicator while pages refresh their own slices.
+  refreshed_flaws?: number;
+  selected_flaws: number;
+};
+
+export type AegisBotKpiOptions = {
+  onSnapshot?: (metrics: AegisBotKpiMetrics) => void;
+  signal?: AbortSignal;
+};
+
+// One page of the paginated osidb-bot KPI response: `entries` covers only the
+// page's slice of flaws, `last_cve` (the CVE ID of the last flaw delivered by
+// this page) continues pagination, and the aggregate is a placeholder until
+// the final page. A selection that fits one page is served as a single final
+// page with no continuation.
+export type AegisBotKpiPage = {
+  available_components?: null | string[];
+  entries?: AegisBotKpiEntry[];
   features: Record<string, AegisBotFeatureKpi>;
+  last_cve?: null | string;
+  // Fingerprint of the selection revision this page was served from; echoed
+  // back so concurrent server-side refreshes cannot change the selection
+  progress?: AegisBotKpiProgress;
+  // mid-run (the server answers 409 when the pinned revision is gone).
+  selection_id?: null | string;
   total_flaws_processed: number;
 };
+
+export type AegisBotKpiMetrics = {
+  // Intermediate pages do not contain authoritative aggregates.
+  aggregates_available?: boolean;
+  available_components?: null | string[];
+  entries: AegisBotKpiEntry[];
+  features: Record<string, AegisBotFeatureKpi>;
+  progress?: AegisBotKpiProgress;
+  total_flaws_processed: number;
+};
+
+// Invoked after each page with the server's delivery counts.
+export type AegisBotKpiProgressCallback = (deliveredFlaws: number, selectedFlaws: number) => void;
 
 export type AegisKpiFeatureParamType =
   'all'
