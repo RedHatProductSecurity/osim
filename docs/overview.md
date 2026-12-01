@@ -62,6 +62,39 @@
     * Therefore, Pinia would add complexity in this case without significant
       benefit
 
+## KPI pagination
+
+The dashboard requests `/analysis/kpi/osidb-bot` with `limit=1000` and follows
+`last_cve` (the CVE ID of the last flaw delivered by a page) page by page
+until a page arrives without it. Each page refreshes exactly its own slice's
+stale flaws server-side, so per-request flaw refreshes are bounded by the
+page size (a run's first request additionally pays the selection index
+query); a fully warm page is a pure cache read.
+Every page carries its own slice of detail `entries` and a `progress` block
+(`selected_flaws`, `delivered_flaws`, `refreshed_flaws`, `complete`), and the
+final page adds the aggregate over the whole selection (`features`,
+`total_flaws_processed`, `available_components`). There is no separate cache
+drain or status request: the client asks for pages and the server does what
+is needed. Each page also carries a `selection_id` fingerprinting the
+selection it was served from; OSIM echoes it back so the run stays pinned
+to that selection even while concurrent loads refresh it server-side. When
+the server has displaced the pinned selection (HTTP 409), the run restarts
+once from the first page, and a second displacement surfaces a Select
+Refresh prompt instead of silently mixing selections. The status line shows
+the refresh (`X / Y flaws refreshed` from
+`refreshed_flaws`, which counts the whole selection and grows page by page)
+and the delivery (`X / Y flaws received`), each with a remaining-time
+estimate from its observed cadence; the bar follows the exact
+`delivered_flaws`/`selected_flaws` ratio. OSIM accumulates entries across
+pages so the result contains each entry exactly once, publishes a cumulative
+snapshot per page, and cuts off a server that never finishes paginating after
+200 pages.
+
+Actual HTTP 503 failures receive up to three retries, unless `retry_exhausted: true` indicates
+that Aegis already exhausted its upstream retry budget. Failed or aborted runs retain received
+metrics with an incomplete warning and require a manual Refresh to establish a new run. CSV
+downloads remain disabled while results are incomplete.
+
 ## Deployment
 
 * `OSIM_`-prefixed environment variables store static information about the UI

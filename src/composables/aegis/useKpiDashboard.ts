@@ -2,19 +2,26 @@ import { computed, onUnmounted, ref, watch } from 'vue';
 
 import { DateTime } from 'luxon';
 
-import type { AegisBotKpiMetrics, AegisKpiMetrics, AegisKpiQuery } from '@/types/aegisAI';
+import type {
+  AegisBotKpiMetrics, AegisKpiMetrics, AegisKpiQuery,
+} from '@/types/aegisAI';
 import { AegisAIService } from '@/services/AegisAIService';
 import {
-  botObservations, canonicalKpiFeature, compareKpiVersions, completeKpiWeeks,
-  feedbackObservations, KpiFeatureLabels, kpiWeek,
+  botObservations, canonicalKpiFeature, compareKpiVersions,
+  feedbackObservations, KpiFeatureLabels,
 } from '@/utils/kpi';
 
-function kpiErrorMessage(source: string, reason: unknown): string {
+function httpStatusOf(reason: unknown): number | undefined {
   const error = reason && typeof reason === 'object' ? reason : {};
   const response = 'response' in error && error.response && typeof error.response === 'object'
     ? error.response
     : {};
-  const status = 'status' in response && typeof response.status === 'number' ? response.status : undefined;
+  return 'status' in response && typeof response.status === 'number' ? response.status : undefined;
+}
+
+function kpiErrorMessage(source: string, reason: unknown, what = 'metrics'): string {
+  const error = reason && typeof reason === 'object' ? reason : {};
+  const status = httpStatusOf(reason);
   const message = 'message' in error && typeof error.message === 'string'
     ? error.message
     : 'errorMsg' in error && typeof error.errorMsg === 'string' ? error.errorMsg : '';
@@ -27,12 +34,14 @@ function kpiErrorMessage(source: string, reason: unknown): string {
     guidance = 'Check your network connection, then select Refresh to try again.';
   } else if (status === 429) {
     guidance = 'Too many requests. Wait a moment, then select Refresh to try again.';
+  } else if (status === 409 || status === 410) {
+    guidance = 'This report run expired or was invalidated. Select Refresh to start a new run.';
   } else if (message.includes('does not support detailed bot KPI reports')) {
     guidance = 'The Aegis server must be upgraded to support detailed bot KPI reports.';
   }
   const statusDetail = status && !message.includes(`HTTP ${status}`) ? `HTTP ${status}` : '';
   const detail = [statusDetail, message].filter(Boolean).join(': ');
-  return `${source} metrics could not be loaded.${detail ? ` ${detail}` : ''} ${guidance}`;
+  return `${source} ${what} could not be loaded.${detail ? ` ${detail}` : ''} ${guidance}`;
 }
 
 export function useKpiDashboard() {
@@ -43,16 +52,44 @@ export function useKpiDashboard() {
   const toDate = ref('');
   const feedback = ref<AegisKpiMetrics>({});
   const bot = ref<AegisBotKpiMetrics | null>(null);
-  const loading = ref(false);
+  const botProgress = ref<{
+    delivered: null | number; etaMs: null | number; pages: number; selected: null | number;
+  }>({ delivered: 0, etaMs: null, pages: 0, selected: null });
+  const botLoading = ref(false);
+  const feedbackLoading = ref(false);
+  const botComplete = ref(false);
+  // Cache refresh counts observed in the pages' progress blocks: each page
+  // refreshes its own slice, so refreshed_flaws grows page by page.
+  const botRefresh = ref<{ etaMs: null | number; remaining: null | number; total: null | number }>({
+    etaMs: null,
+    remaining: null,
+    total: null,
+  });
+  const loading = computed(() => botLoading.value || feedbackLoading.value);
+  const botIncomplete = computed(() => !!bot.value && !botComplete.value);
   const errors = ref<string[]>([]);
   const loadedSources = ref<string[]>([]);
   const availableVersions = ref<string[]>([]);
   const availableComponents = ref<string[]>(['kernel']);
   const availableFeatures = ref(Object.keys(KpiFeatureLabels));
-  const availableWeeks = ref<string[]>([]);
   const service = new AegisAIService();
   let requestId = 0;
-  onUnmounted(() => { requestId++; });
+  let controller: AbortController | undefined;
+  // Pages received in the current bot run: every accepted page publishes a
+  // fresh cumulative snapshot and the resolved run re-publishes the final
+  // snapshot object, so object identity separates new pages from re-publishes.
+  let botPages = 0;
+  let lastBotSnapshot: AegisBotKpiMetrics | undefined;
+  // Cadence anchors for the remaining-time estimates: the first page
+  // baseline both phases' observed rates from its own counts.
+  let pageFirstAt = 0;
+  let pageFirstDelivered = 0;
+  let refreshFirstAt = 0;
+  let refreshFirstRemaining = 0;
+  onUnmounted(() => {
+    requestId++;
+    controller?.abort();
+  });
 
   const invalidRange = computed(() => !!(fromDate.value && toDate.value && fromDate.value > toDate.value));
   const query = computed<AegisKpiQuery>(() => ({
@@ -82,38 +119,115 @@ export function useKpiDashboard() {
       ...Object.keys(feedback.value).map(canonicalKpiFeature),
       ...Object.keys(bot.value?.features ?? {}).map(canonicalKpiFeature),
     ])];
-    // Retain loaded history so narrowing a window cannot move its range handles
-    // or prevent expanding back to the original scope.
-    availableWeeks.value = completeKpiWeeks([...new Set([
-      ...availableWeeks.value,
-      ...feedbackMetrics.flatMap(value => value.entries.map(entry => kpiWeek(entry.datetime))),
-      ...(bot.value?.entries.map(entry => kpiWeek(entry.datetime)) ?? []),
-    ].filter((week): week is string => week !== null))]);
+  }
+
+  function resetResults() {
+    feedback.value = {};
+    bot.value = null;
+    botProgress.value = { delivered: 0, etaMs: null, pages: 0, selected: null };
+    botPages = 0;
+    lastBotSnapshot = undefined;
+    botComplete.value = false;
+    botRefresh.value = { etaMs: null, remaining: null, total: null };
+    pageFirstAt = 0;
+    pageFirstDelivered = 0;
+    refreshFirstAt = 0;
+    refreshFirstRemaining = 0;
+    errors.value = [];
+    loadedSources.value = [];
+    botLoading.value = !invalidRange.value;
+    feedbackLoading.value = !invalidRange.value;
+  }
+
+  function publishBot(metrics: AegisBotKpiMetrics, id: number) {
+    if (id !== requestId) return;
+    const now = Date.now();
+    if (metrics !== lastBotSnapshot) {
+      lastBotSnapshot = metrics;
+      botPages++;
+      if (!pageFirstAt) {
+        pageFirstAt = now;
+        pageFirstDelivered = metrics.progress?.delivered_flaws ?? 0;
+      }
+    }
+    bot.value = metrics;
+    const delivered = metrics.progress?.delivered_flaws ?? null;
+    const selected = metrics.progress?.selected_flaws ?? null;
+    const deliveredDelta = delivered === null ? 0 : delivered - pageFirstDelivered;
+    const etaMs = delivered !== null && selected !== null && selected > delivered
+      && deliveredDelta > 0 && now > pageFirstAt
+      ? Math.round(((selected - delivered) / deliveredDelta) * (now - pageFirstAt))
+      : null;
+    botProgress.value = {
+      delivered,
+      etaMs,
+      pages: botPages,
+      selected,
+    };
+    // Each page refreshes its own slice, so the pages' refreshed_flaws is
+    // the live refresh progress over the whole selection.
+    const refreshed = metrics.progress?.refreshed_flaws ?? null;
+    if (refreshed !== null && selected !== null) {
+      const remaining = Math.max(0, selected - refreshed);
+      if (!refreshFirstAt && remaining > 0) {
+        refreshFirstAt = now;
+        refreshFirstRemaining = remaining;
+      }
+      const refreshedDelta = refreshFirstRemaining - remaining;
+      const refreshEta = remaining > 0 && refreshedDelta > 0 && now > refreshFirstAt
+        ? Math.round((remaining / refreshedDelta) * (now - refreshFirstAt))
+        : null;
+      botRefresh.value = { etaMs: refreshEta, remaining, total: selected };
+    }
+    if (!loadedSources.value.includes('osidb-bot')) loadedSources.value.push('osidb-bot');
+    collectOptions();
+  }
+
+  async function loadSource(source: string, id: number, load: () => Promise<void>) {
+    try {
+      await load();
+    } catch (reason) {
+      if (id === requestId) errors.value.push(kpiErrorMessage(source, reason));
+    } finally {
+      if (id === requestId) {
+        if (source === 'Feedback') feedbackLoading.value = false;
+        else botLoading.value = false;
+      }
+    }
   }
 
   async function refresh() {
     const id = ++requestId;
-    feedback.value = {};
-    bot.value = null;
-    errors.value = [];
-    loadedSources.value = [];
-    loading.value = !invalidRange.value;
+    controller?.abort();
+    resetResults();
     if (invalidRange.value) return;
-    const results = await Promise.allSettled([
-      service.getKpiMetrics('all', query.value),
-      service.getBotKpiMetrics(query.value),
+    controller = new AbortController();
+    const signal = controller.signal;
+    // An open-ended window is closed at the request moment so flaws updated
+    // later cannot join the selection and invalidate the paginated run.
+    const currentQuery: AegisKpiQuery = {
+      ...query.value,
+      recorded_before: query.value.recorded_before ?? DateTime.utc().toISO()!,
+    };
+    await Promise.all([
+      loadSource('Feedback', id, async () => {
+        const metrics = await service.getKpiMetrics('all', currentQuery, signal);
+        if (id !== requestId) return;
+        feedback.value = metrics;
+        loadedSources.value.push('Feedback');
+        collectOptions();
+      }),
+      loadSource('osidb-bot', id, async () => {
+        // Each page refreshes its own slice of stale flaws server-side, so
+        // pagination alone brings the cache and the metrics up to date.
+        const metrics = await service.getBotKpiMetrics(currentQuery, {
+          signal, onSnapshot: value => publishBot(value, id),
+        });
+        if (id !== requestId) return;
+        publishBot(metrics, id);
+        botComplete.value = true;
+      }),
     ]);
-    if (id !== requestId) return;
-    if (results[0].status === 'fulfilled') {
-      feedback.value = results[0].value;
-      loadedSources.value.push('Feedback');
-    } else errors.value.push(kpiErrorMessage('Feedback', results[0].reason));
-    if (results[1].status === 'fulfilled') {
-      bot.value = results[1].value;
-      loadedSources.value.push('osidb-bot');
-    } else errors.value.push(kpiErrorMessage('osidb-bot', results[1].reason));
-    collectOptions();
-    loading.value = false;
   }
 
   watch(query, refresh, { immediate: true });
@@ -144,6 +258,11 @@ export function useKpiDashboard() {
     toDate,
     feedback,
     bot,
+    botProgress,
+    botLoading,
+    botRefresh,
+    feedbackLoading,
+    botIncomplete,
     loading,
     errors,
     loadedSources,
@@ -151,7 +270,6 @@ export function useKpiDashboard() {
     availableVersions,
     availableComponents,
     availableFeatures,
-    availableWeeks,
     observations,
     refresh,
     toggleVersion,

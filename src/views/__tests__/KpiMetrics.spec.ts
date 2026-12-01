@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mountWithConfig } from '@/__tests__/helpers';
 import KpiMetrics from '@/views/KpiMetrics.vue';
 import { AegisAIService } from '@/services/AegisAIService';
-import type { AegisBotKpiMetrics, AegisKpiMetrics } from '@/types/aegisAI';
+import type { AegisBotKpiMetrics, AegisKpiMetrics, AegisKpiMetricsFeature } from '@/types/aegisAI';
 import { downloadKpiCsv } from '@/utils/kpiReport';
 
 vi.mock('@/services/AegisAIService');
@@ -60,6 +60,26 @@ const bot: AegisBotKpiMetrics = {
   ],
 };
 
+// A cumulative snapshot whose last page reported delivery progress and,
+// optionally, the whole-selection refresh count.
+const snapshot = (delivered: number, selected = 400, refreshed?: number): AegisBotKpiMetrics => ({
+  ...bot,
+  progress: {
+    complete: delivered === selected,
+    delivered_flaws: delivered,
+    ...(refreshed !== undefined ? { refreshed_flaws: refreshed } : {}),
+    selected_flaws: selected,
+  },
+});
+// An intermediate snapshot whose pages carry no progress block: aggregate
+// placeholders only, so no delivery or refresh counts are known.
+const uncountedSnapshot: AegisBotKpiMetrics = {
+  ...bot,
+  aggregates_available: false,
+  features: {},
+  total_flaws_processed: 0,
+};
+
 describe('kPI dashboard', () => {
   let wrapper: VueWrapper;
   const getFeedback = vi.fn();
@@ -76,23 +96,62 @@ describe('kPI dashboard', () => {
     getBot.mockReset().mockResolvedValue(bot);
     vi.mocked(AegisAIService).mockImplementation(function () {
       return {
-        getKpiMetrics: getFeedback, getBotKpiMetrics: getBot,
+        getBotKpiMetrics: getBot,
+        getKpiMetrics: getFeedback,
       } as unknown as AegisAIService;
     });
   });
-  afterEach(() => wrapper?.unmount());
+  afterEach(() => {
+    wrapper?.unmount();
+    vi.useRealTimers();
+  });
 
   it('combines both endpoints using observation counts and displays bot processing metrics', async () => {
     await mount();
-    expect(getFeedback).toHaveBeenCalledWith('all', expect.objectContaining({ detail: true }));
-    expect(getBot).toHaveBeenCalledWith(expect.objectContaining({ detail: true }));
+    expect(getFeedback).toHaveBeenCalledWith('all', expect.objectContaining({ detail: true }), expect.any(AbortSignal));
+    expect(getBot).toHaveBeenCalledWith(expect.objectContaining({ detail: true }), expect.objectContaining({
+      signal: expect.any(AbortSignal), onSnapshot: expect.any(Function),
+    }));
     expect(wrapper.get('[data-testid="overall-rate"]').text()).toContain('66.7% — 2 of 3');
     expect(wrapper.get('[data-testid="processed-flaws"]').text()).toContain('1 processed flaws');
     expect(wrapper.text()).toContain('Unknown version');
-    expect(wrapper.text()).toContain('manual: 100.0%');
-    expect(wrapper.text()).toContain('programmatic: 0.0%');
-    expect(wrapper.text()).toContain('osidb-bot: 100.0%');
+    expect(wrapper.text()).toContain('Legacy Manual: 100.0%');
+    expect(wrapper.text()).toContain('Requested by User: 0.0%');
+    expect(wrapper.text()).toContain('Automated (OSIDB Bot): 100.0%');
     expect(wrapper.get('tbody').text()).toContain('0.80');
+  });
+
+  it('tooltips each By Source entry with its provenance and leaves unknown sources bare', async () => {
+    // A source the frontend does not recognize still renders, just without a tooltip.
+    const unrecognizedSourceEntry = {
+      datetime: '2026-09-01 12:00:00',
+      accepted: true,
+      aegis_version: '0.9.2',
+      feedback_source: 'legacy-form',
+    } as unknown as AegisKpiMetricsFeature['entries'][number];
+    getFeedback.mockResolvedValue({
+      'suggest-impact': {
+        acceptance_percentage: 50,
+        entries: [
+          { datetime: '2026-09-01 12:00:00', accepted: true, aegis_version: '0.9.2' },
+          { datetime: '2026-09-01 12:00:00', accepted: true, aegis_version: '0.9.2', feedback_source: 'manual' },
+          { datetime: '2026-09-01 12:00:00', accepted: false, aegis_version: '0.9.2', feedback_source: 'programmatic' },
+          unrecognizedSourceEntry,
+        ],
+      },
+    });
+    await mount();
+    const bySource = wrapper.findAll('ul')[1].findAll('li');
+    const titles = new Map(bySource.map(item => [item.text().split(':')[0], item.attributes('title')]));
+
+    expect([...titles.keys()]).toEqual([
+      'Google Form', 'Legacy Manual', 'Requested by User', 'legacy-form', 'Automated (OSIDB Bot)',
+    ]);
+    expect(titles.get('Google Form')).toContain('early Google Form');
+    expect(titles.get('Legacy Manual')).toContain('rating buttons');
+    expect(titles.get('Requested by User')).toContain('Recorded automatically');
+    expect(titles.get('Automated (OSIDB Bot)')).toContain('current OSIDB flaw values');
+    expect(titles.get('legacy-form')).toBeUndefined();
   });
 
   it('offers unique component suggestions and applies arbitrary component names to both sources', async () => {
@@ -101,14 +160,18 @@ describe('kPI dashboard', () => {
       .toEqual(['kernel', 'openssl']);
     await wrapper.get('#kpi-component').setValue('  kernel  ');
     await flushPromises();
-    expect(getFeedback).toHaveBeenLastCalledWith('all', expect.objectContaining({ component: 'kernel' }));
-    expect(getBot).toHaveBeenLastCalledWith(expect.objectContaining({ component: 'kernel' }));
+    expect(getFeedback).toHaveBeenLastCalledWith(
+      'all', expect.objectContaining({ component: 'kernel' }), expect.any(AbortSignal),
+    );
+    expect(getBot).toHaveBeenLastCalledWith(expect.objectContaining({ component: 'kernel' }), expect.any(Object));
     await wrapper.get('#kpi-component').setValue('custom-component');
     await flushPromises();
-    expect(getBot).toHaveBeenLastCalledWith(expect.objectContaining({ component: 'custom-component' }));
+    expect(getBot).toHaveBeenLastCalledWith(
+      expect.objectContaining({ component: 'custom-component' }), expect.any(Object),
+    );
     await wrapper.get('#kpi-component').setValue('');
     await flushPromises();
-    expect(getBot).toHaveBeenLastCalledWith(expect.objectContaining({ component: undefined }));
+    expect(getBot).toHaveBeenLastCalledWith(expect.objectContaining({ component: undefined }), expect.any(Object));
   });
 
   it('downloads the same scoped counts displayed on the dashboard', async () => {
@@ -120,7 +183,18 @@ describe('kPI dashboard', () => {
     expect(downloadKpiCsv).toHaveBeenCalledOnce();
     const csv = vi.mocked(downloadKpiCsv).mock.calls[0][0];
     expect(csv).toContain('"kernel","suggest-impact"');
-    expect(csv).toContain('"2","3","66.7"');
+    // Feedback and bot counts split across their columns, with the combined rate last.
+    expect(csv).toContain('"1","1","2","50.0","1","1","1","0","1","100.0","66.7","1"');
+    // The export uses channel names even though the list renders labels.
+    expect(csv).toContain('"legacy_manual","suggest-impact"');
+    expect(csv).toContain('"requested_by_user","suggest-impact"');
+    expect(csv).toContain('"osidb_bot","suggest-impact"');
+    expect(csv).not.toContain('"manual"');
+    expect(csv).not.toContain('"programmatic"');
+    expect(csv).not.toContain('"osidb-bot"');
+    expect(csv).not.toContain('Legacy Manual');
+    expect(csv).not.toContain('Requested by User');
+    expect(csv).not.toContain('Automated (OSIDB Bot)');
     expect(wrapper.get('[data-testid="overall-rate"]').text()).toContain('66.7% — 2 of 3');
   });
 
@@ -151,8 +225,59 @@ describe('kPI dashboard', () => {
       recorded_after: '2026-09-01T00:00:00.000Z',
       recorded_before: '2026-09-02T23:59:59.999Z',
     });
-    expect(getFeedback).toHaveBeenLastCalledWith('all', query);
-    expect(getBot).toHaveBeenLastCalledWith(query);
+    expect(getFeedback).toHaveBeenLastCalledWith('all', query, expect.any(AbortSignal));
+    expect(getBot).toHaveBeenLastCalledWith(query, expect.any(Object));
+  });
+
+  it('closes an open-ended window at the request moment for both sources', async () => {
+    const requestedAt = new Date('2026-11-12T12:00:00.000Z');
+    vi.useFakeTimers({ toFake: ['Date'], now: requestedAt });
+    await mount();
+    expect(getFeedback.mock.calls[0][1].recorded_before).toBe(requestedAt.toISOString());
+    expect(getBot.mock.calls[0][0].recorded_before).toBe(requestedAt.toISOString());
+  });
+
+  it('caps a start-only date window at the request moment', async () => {
+    const requestedAt = new Date('2026-11-12T12:00:00.000Z');
+    vi.useFakeTimers({ toFake: ['Date'], now: requestedAt });
+    await mount();
+    await wrapper.get('#kpi-from').setValue('2026-09-01');
+    await flushPromises();
+    const query = {
+      detail: true,
+      component: undefined,
+      aegis_version: undefined,
+      recorded_after: '2026-09-01T00:00:00.000Z',
+      recorded_before: requestedAt.toISOString(),
+    };
+    expect(getFeedback).toHaveBeenLastCalledWith('all', query, expect.any(AbortSignal));
+    expect(getBot).toHaveBeenLastCalledWith(query, expect.any(Object));
+  });
+
+  it('keeps an explicit Through date ahead of the request-moment cap', async () => {
+    const requestedAt = new Date('2026-11-12T12:00:00.000Z');
+    vi.useFakeTimers({ toFake: ['Date'], now: requestedAt });
+    await mount();
+    await wrapper.get('#kpi-to').setValue('2026-12-24');
+    await flushPromises();
+    expect(getFeedback).toHaveBeenLastCalledWith('all', expect.objectContaining({
+      recorded_before: '2026-12-24T23:59:59.999Z',
+    }), expect.any(AbortSignal));
+    expect(getBot).toHaveBeenLastCalledWith(expect.objectContaining({
+      recorded_before: '2026-12-24T23:59:59.999Z',
+    }), expect.any(Object));
+  });
+
+  it('recaps the window at the request moment of each manual refresh', async () => {
+    const firstMoment = new Date('2026-11-12T12:00:00.000Z');
+    vi.useFakeTimers({ toFake: ['Date'], now: firstMoment });
+    await mount();
+    expect(getBot.mock.calls[0][0].recorded_before).toBe(firstMoment.toISOString());
+    vi.setSystemTime(new Date('2026-11-12T12:05:00.000Z'));
+    await button('Refresh').trigger('click');
+    await flushPromises();
+    expect(getFeedback.mock.lastCall![1].recorded_before).toBe('2026-11-12T12:05:00.000Z');
+    expect(getBot.mock.lastCall![0].recorded_before).toBe('2026-11-12T12:05:00.000Z');
   });
 
   it('restores the full chart, summaries and export when the last version is deselected (OSIDB-5154)', async () => {
@@ -170,14 +295,17 @@ describe('kPI dashboard', () => {
     await button('0.9.2').trigger('click');
     await flushPromises();
     expect(button('0.9.2').attributes('aria-pressed')).toBe('false');
-    expect(getBot).toHaveBeenLastCalledWith(expect.objectContaining({ aegis_version: undefined }));
+    expect(getBot).toHaveBeenLastCalledWith(expect.objectContaining({ aegis_version: undefined }), expect.any(Object));
     expect(wrapper.findComponent({ name: 'VueUiXy' }).props('dataset')).toEqual(originalDataset);
     expect(wrapper.get('[data-testid="overall-rate"]').text()).toContain('66.7% — 2 of 3');
     await button('Download CSV').trigger('click');
-    expect(vi.mocked(downloadKpiCsv).mock.calls[0][0]).toContain('"2","3","66.7"');
+    expect(vi.mocked(downloadKpiCsv).mock.calls[0][0])
+      .toContain('"1","1","2","50.0","1","1","1","0","1","100.0","66.7","1"');
   });
 
   it('clears every filter together and restores the original API scope (OSIDB-5154)', async () => {
+    const requestedAt = new Date('2026-11-12T12:00:00.000Z');
+    vi.useFakeTimers({ toFake: ['Date'], now: requestedAt });
     await mount();
     await wrapper.get('#kpi-component').setValue('kernel');
     await wrapper.get('#feature-select').setValue('suggest-impact');
@@ -195,12 +323,12 @@ describe('kPI dashboard', () => {
       component: undefined,
       aegis_version: undefined,
       recorded_after: undefined,
-      recorded_before: undefined,
-    });
+      recorded_before: requestedAt.toISOString(),
+    }, expect.any(AbortSignal));
     expect(wrapper.get('[data-testid="overall-rate"]').text()).toContain('2 of 3');
   });
 
-  it('uses inclusive week bounds and preserves range controls across narrowing and reset', async () => {
+  it('renders no history-window sliders and keeps the date inputs driving the filters', async () => {
     const multiWeek = { 'suggest-impact': { acceptance_percentage: 100,
       entries: [
         { datetime: '2026-08-01 00:00:00', accepted: true, aegis_version: '0.9.1' },
@@ -209,40 +337,19 @@ describe('kPI dashboard', () => {
       ] } };
     getFeedback.mockResolvedValue(multiWeek);
     await mount();
-    await wrapper.get('#kpi-range-start').setValue('5');
-    await flushPromises();
-    await wrapper.get('#kpi-range-end').setValue('5');
+    expect(wrapper.find('#kpi-range-start').exists()).toBe(false);
+    expect(wrapper.find('#kpi-range-end').exists()).toBe(false);
+    expect(wrapper.find('input[type="range"]').exists()).toBe(false);
+    expect(wrapper.text()).not.toContain('History window');
+    await wrapper.get('#kpi-from').setValue('2026-09-01');
+    await wrapper.get('#kpi-to').setValue('2026-09-02');
     await flushPromises();
     expect(getFeedback).toHaveBeenLastCalledWith('all', expect.objectContaining({
-      recorded_after: '2026-08-31T00:00:00.000Z', recorded_before: '2026-09-06T23:59:59.999Z',
-    }));
-    getFeedback.mockResolvedValueOnce(feedback);
-    await button('Refresh').trigger('click');
-    await flushPromises();
-    expect(wrapper.get('#kpi-range-end').attributes('max')).toBe('9');
-    await button('Clear All Filters').trigger('click');
-    await flushPromises();
-    expect((wrapper.get('#kpi-range-start').element as HTMLInputElement).value).toBe('0');
-    expect((wrapper.get('#kpi-range-end').element as HTMLInputElement).value).toBe('9');
-  });
-
-  it('keeps range controls usable for an empty date window between populated weeks', async () => {
-    getFeedback.mockResolvedValue({ 'suggest-impact': { acceptance_percentage: 100,
-      entries: [
-        { datetime: '2026-08-01 00:00:00', accepted: true, aegis_version: '0.9.1' },
-        ...feedback['suggest-impact'].entries,
-      ] } });
-    await mount();
-    getFeedback.mockResolvedValue({});
-    getBot.mockResolvedValue({ ...bot, entries: [], features: {}, total_flaws_processed: 0 });
-    await wrapper.get('#kpi-from').setValue('2026-08-10');
-    await wrapper.get('#kpi-to').setValue('2026-08-20');
-    await flushPromises();
-    expect((wrapper.get('#kpi-range-start').element as HTMLInputElement).value).toBe('2');
-    expect((wrapper.get('#kpi-range-end').element as HTMLInputElement).value).toBe('3');
-    await wrapper.get('#kpi-range-start').setValue('1');
-    await flushPromises();
-    expect(getBot).toHaveBeenLastCalledWith(expect.objectContaining({ recorded_after: '2026-08-03T00:00:00.000Z' }));
+      recorded_after: '2026-09-01T00:00:00.000Z', recorded_before: '2026-09-02T23:59:59.999Z',
+    }), expect.any(AbortSignal));
+    expect(getBot).toHaveBeenLastCalledWith(expect.objectContaining({
+      recorded_after: '2026-09-01T00:00:00.000Z', recorded_before: '2026-09-02T23:59:59.999Z',
+    }), expect.any(Object));
   });
 
   it('uses server-filtered feedback, including historical records absent from the initial response', async () => {
@@ -466,8 +573,8 @@ describe('kPI dashboard', () => {
       recorded_after: '2026-09-01T00:00:00.000Z',
       recorded_before: '2026-09-02T23:59:59.999Z',
     };
-    expect(getFeedback).toHaveBeenCalledExactlyOnceWith('all', query);
-    expect(getBot).toHaveBeenCalledExactlyOnceWith(query);
+    expect(getFeedback).toHaveBeenCalledExactlyOnceWith('all', query, expect.any(AbortSignal));
+    expect(getBot).toHaveBeenCalledExactlyOnceWith(query, expect.any(Object));
     expect((wrapper.get('#feature-select').element as HTMLSelectElement).value).toBe('suggest-impact');
     expect(button('0.9.2').attributes('aria-pressed')).toBe('true');
     expect(wrapper.find('[role="alert"]').exists()).toBe(false);
@@ -478,7 +585,8 @@ describe('kPI dashboard', () => {
     await button('Download CSV').trigger('click');
     expect(downloadKpiCsv).toHaveBeenCalledOnce();
     expect(vi.mocked(downloadKpiCsv).mock.calls[0][0]).toContain('"kernel","suggest-impact"');
-    expect(vi.mocked(downloadKpiCsv).mock.calls[0][0]).toContain('"2","3","66.7"');
+    expect(vi.mocked(downloadKpiCsv).mock.calls[0][0])
+      .toContain('"1","1","2","50.0","1","1","1","0","1","100.0","66.7","1"');
   });
 
   it('ignores older failures after a newer filter scope has loaded successfully', async () => {
@@ -487,6 +595,9 @@ describe('kPI dashboard', () => {
     getFeedback.mockReturnValueOnce(new Promise((_resolve, reject) => { rejectFeedback = reject; }));
     getBot.mockReturnValueOnce(new Promise((_resolve, reject) => { rejectBot = reject; }));
     wrapper = mountWithConfig(KpiMetrics);
+    // Let the initial scope's bot fetch start so the filter change below
+    // supersedes it, not the other way round.
+    await flushPromises();
     await wrapper.get('#kpi-component').setValue('kernel');
     await flushPromises();
     rejectFeedback(new Error('Obsolete feedback failure'));
@@ -495,7 +606,7 @@ describe('kPI dashboard', () => {
     expect(wrapper.find('[role="alert"]').exists()).toBe(false);
     expect(wrapper.get('[data-testid="overall-rate"]').text()).toContain('66.7% — 2 of 3');
     expect(button('Download CSV').attributes('disabled')).toBeUndefined();
-    expect(getBot).toHaveBeenLastCalledWith(expect.objectContaining({ component: 'kernel' }));
+    expect(getBot).toHaveBeenLastCalledWith(expect.objectContaining({ component: 'kernel' }), expect.any(Object));
   });
 
   it('discards pending failures when a date change makes the range invalid', async () => {
@@ -545,5 +656,290 @@ describe('kPI dashboard', () => {
     resolveOld({});
     await flushPromises();
     expect(wrapper.get('[data-testid="overall-rate"]').text()).toContain('2 of 3');
+  });
+
+  const publish = (metrics: AegisBotKpiMetrics, call = 0) => getBot.mock.calls[call][1].onSnapshot(metrics);
+
+  it('shows immediate zero progress before either endpoint responds, then actual delivery counts', async () => {
+    let resolveBot!: (value: AegisBotKpiMetrics) => void;
+    getBot.mockReset().mockReturnValue(new Promise((resolve) => { resolveBot = resolve; }));
+    getFeedback.mockReturnValue(new Promise(() => {}));
+    wrapper = mountWithConfig(KpiMetrics);
+    await flushPromises();
+    expect(wrapper.text()).toContain('0 flaws received; awaiting the first page');
+    expect(wrapper.text()).not.toContain('of ~');
+    expect(wrapper.get('[role="progressbar"]').attributes('aria-valuenow')).toBeUndefined();
+    expect(button('Download CSV').attributes('disabled')).toBeDefined();
+    publish(snapshot(0, 1600));
+    await flushPromises();
+    // The bar follows the exact delivery counts: nothing delivered yet.
+    expect(wrapper.get('[role="progressbar"]').attributes('aria-valuenow')).toBe('0');
+    expect(wrapper.text()).toContain('0 / 1600 flaws received');
+    publish(snapshot(100, 1600));
+    await flushPromises();
+    const bar = wrapper.get('[role="progressbar"]');
+    expect(bar.attributes('aria-label')).toBe('osidb-bot KPI refresh progress');
+    expect(bar.attributes('aria-valuemin')).toBe('0');
+    expect(bar.attributes('aria-valuemax')).toBe('100');
+    expect(bar.attributes('aria-valuenow')).toBe('6');
+    expect(wrapper.text()).toContain('100 / 1600 flaws received');
+    const fill = bar.get('.progress-bar');
+    expect(fill.attributes('style')).toContain('width: 6%');
+    expect(fill.text()).toBe('6%');
+    publish(snapshot(800, 1600));
+    await flushPromises();
+    expect(wrapper.get('[role="progressbar"]').attributes('aria-valuenow')).toBe('50');
+    // The completed delivery hides the bar while the status text remains.
+    const final = snapshot(1600, 1600);
+    publish(final);
+    await flushPromises();
+    expect(wrapper.find('.progress').exists()).toBe(false);
+    expect(wrapper.text()).toContain('1600 / 1600 flaws received');
+    resolveBot(final);
+    await flushPromises();
+    expect(wrapper.find('[role="progressbar"]').exists()).toBe(false);
+    expect(wrapper.text()).toContain('Loading feedback metrics');
+    expect(wrapper.get('[data-testid="overall-rate"]').text()).toContain('100.0% — 1 of 1');
+    expect(button('Download CSV').attributes('disabled')).toBeDefined();
+  });
+
+  it('renders feedback immediately while bot network response is pending', async () => {
+    getBot.mockReset().mockReturnValue(new Promise(() => {}));
+    await mount();
+    expect(wrapper.get('[data-testid="overall-rate"]').text()).toContain('50.0% — 1 of 2');
+    expect(wrapper.text()).toContain('Partial Acceptance Rate');
+    expect(wrapper.text()).toContain('0 flaws received');
+    expect(wrapper.text()).not.toContain('Loading feedback metrics');
+  });
+
+  it('shows an empty refreshed snapshot without inventing records or NaN', async () => {
+    getBot.mockReset().mockReturnValue(new Promise(() => {}));
+    getFeedback.mockResolvedValue({});
+    await mount();
+    publish({ ...snapshot(0), entries: [], features: {}, total_flaws_processed: 0 });
+    await flushPromises();
+    // Nothing delivered of the 400-flaw selection: the bar stays at zero
+    // instead of inventing a determinate value.
+    expect(wrapper.get('[role="progressbar"]').attributes('aria-valuenow')).toBe('0');
+    expect(wrapper.text()).toContain('No KPI records received yet');
+    expect(wrapper.text()).not.toMatch(/NaN|90%/);
+  });
+
+  it.each([409, 410, 500])('retains refreshed details and partial averages after HTTP %s', async (status) => {
+    let rejectBot!: (reason: unknown) => void;
+    getBot.mockReturnValue(new Promise((_resolve, reject) => { rejectBot = reject; }));
+    await mount();
+    publish(snapshot(1, 5));
+    await flushPromises();
+    rejectBot({ response: { status }, message: 'Run stopped' });
+    await flushPromises();
+    expect(wrapper.text()).toContain('Incomplete osidb-bot metrics: 1 / 5 selected flaws received');
+    expect(wrapper.text()).toContain('Charts and totals cover only received data');
+    expect(wrapper.text()).toContain('Partial Acceptance Rate');
+    expect(wrapper.get('[data-testid="overall-rate"]').text()).toContain('66.7% — 2 of 3');
+    expect(wrapper.get('[data-testid="processed-flaws"]').text())
+      .toContain('1 processed flaws in the received portion');
+    expect(wrapper.get('tbody').text()).toContain('0.80');
+    expect(wrapper.text()).toContain('Run stopped');
+    if (status !== 500) expect(wrapper.text()).toContain('expired or was invalidated');
+    expect(button('Download CSV').attributes('disabled')).toBeDefined();
+    expect(wrapper.find('[role="progressbar"]').exists()).toBe(false);
+    getBot.mockResolvedValue(bot);
+    await button('Refresh').trigger('click');
+    await flushPromises();
+    expect(wrapper.text()).not.toContain('Incomplete osidb-bot metrics');
+    expect(button('Download CSV').attributes('disabled')).toBeUndefined();
+  });
+
+  it('keeps legacy intermediate details but hides unavailable aggregates and unknown refresh counts', async () => {
+    let rejectBot!: (reason: unknown) => void;
+    getBot.mockReturnValue(new Promise((_resolve, reject) => { rejectBot = reject; }));
+    await mount();
+    publish(uncountedSnapshot);
+    await flushPromises();
+    expect(wrapper.get('[role="progressbar"]').attributes('aria-valuenow')).toBeUndefined();
+    expect(wrapper.text()).toContain('Flaw delivery counts unavailable from this server.');
+    expect(wrapper.get('[data-testid="overall-rate"]').text()).toContain('2 of 3');
+    expect(wrapper.find('[data-testid="processed-flaws"]').exists()).toBe(false);
+    expect(wrapper.find('tbody').exists()).toBe(false);
+    rejectBot(new Error('Offline'));
+    await flushPromises();
+    expect(wrapper.text()).toContain('Aggregate bot metrics are unavailable without a completed run');
+    expect(wrapper.text()).toContain('The server does not report how many selected flaws have been delivered.');
+    expect(wrapper.find('[data-testid="processed-flaws"]').exists()).toBe(false);
+  });
+
+  it('aborts obsolete scope and ignores its snapshots after a filter change', async () => {
+    let resolveSuperseded!: (value: AegisBotKpiMetrics) => void;
+    getBot.mockReset()
+      .mockReturnValueOnce(new Promise((resolve) => { resolveSuperseded = resolve; }))
+      .mockReturnValueOnce(new Promise(() => {}));
+    wrapper = mountWithConfig(KpiMetrics);
+    await flushPromises();
+    const supersededOptions = getBot.mock.calls[0][1];
+    const feedbackSignal = getFeedback.mock.calls[0][2];
+    publish(snapshot(100, 800));
+    await flushPromises();
+    expect(wrapper.get('[role="progressbar"]').attributes('aria-valuenow')).toBe('13');
+
+    await wrapper.get('#kpi-component').setValue('kernel');
+    await flushPromises();
+    expect(supersededOptions.signal.aborted).toBe(true);
+    expect(feedbackSignal.aborted).toBe(true);
+    expect(wrapper.get('[role="progressbar"]').attributes('aria-valuenow')).toBeUndefined();
+    supersededOptions.onSnapshot(snapshot(200, 800));
+    await flushPromises();
+    expect(wrapper.get('[role="progressbar"]').attributes('aria-valuenow')).toBeUndefined();
+    publish(snapshot(150, 600), 1);
+    await flushPromises();
+    expect(wrapper.get('[role="progressbar"]').attributes('aria-valuenow')).toBe('25');
+    expect(wrapper.text()).toContain('Loading osidb-bot metrics… 150 / 600 flaws received');
+
+    resolveSuperseded(bot);
+    await flushPromises();
+    expect(wrapper.get('[role="progressbar"]').attributes('aria-valuenow')).toBe('25');
+  });
+
+  it('renders a genuinely indeterminate bar while the refresh counts are unknown', async () => {
+    getBot.mockReset().mockReturnValue(new Promise(() => {}));
+    await mount();
+    let fill = wrapper.get('[role="progressbar"] .progress-bar');
+    expect(wrapper.get('[role="progressbar"]').attributes('aria-valuenow')).toBeUndefined();
+    expect(fill.classes()).toContain('kpi-progress-indeterminate');
+    expect(fill.classes()).not.toContain('progress-bar-striped');
+    expect(fill.attributes('style')).toBeUndefined();
+    expect(fill.text()).toBe('');
+
+    // A page without a progress block leaves the counts unknown.
+    publish(uncountedSnapshot);
+    await flushPromises();
+    expect(wrapper.text()).toContain('Flaw delivery counts unavailable from this server.');
+    fill = wrapper.get('[role="progressbar"] .progress-bar');
+    expect(wrapper.get('[role="progressbar"]').attributes('aria-valuenow')).toBeUndefined();
+    expect(fill.classes()).toContain('kpi-progress-indeterminate');
+    expect(fill.attributes('style')).toBeUndefined();
+
+    publish(snapshot(100, 1600));
+    await flushPromises();
+    const determinate = wrapper.get('[role="progressbar"] .progress-bar');
+    expect(wrapper.get('[role="progressbar"]').attributes('aria-valuenow')).toBe('6');
+    expect(determinate.classes()).not.toContain('kpi-progress-indeterminate');
+    expect(determinate.classes()).toContain('progress-bar-striped');
+    expect(determinate.attributes('style')).toContain('width: 6%');
+    expect(determinate.text()).toBe('6%');
+  });
+
+  it('keeps the bar indeterminate for an empty selection instead of completing it', async () => {
+    getBot.mockReset().mockReturnValue(new Promise(() => {}));
+    await mount();
+    expect(wrapper.text()).toContain('0 flaws received; awaiting the first page');
+    expect(wrapper.get('[role="progressbar"]').attributes('aria-valuenow')).toBeUndefined();
+    expect(wrapper.get('[role="progressbar"] .progress-bar').classes()).toContain('kpi-progress-indeterminate');
+    // A page reporting an empty selection keeps the bar indeterminate: with
+    // no total to project there is no delivery to measure.
+    publish({ ...snapshot(0, 0), entries: [], features: {}, total_flaws_processed: 0 });
+    await flushPromises();
+    expect(wrapper.get('[role="progressbar"]').attributes('aria-valuenow')).toBeUndefined();
+    expect(wrapper.get('[role="progressbar"] .progress-bar').classes()).toContain('kpi-progress-indeterminate');
+  });
+
+  it('renders the refresh progress from page snapshots and clears it once fresh', async () => {
+    // Pinned time keeps the estimate absent: no page pair has spanned any
+    // observable refresh interval yet.
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-11-25T12:00:00Z') });
+    getBot.mockReset().mockReturnValue(new Promise(() => {}));
+    wrapper = mountWithConfig(KpiMetrics);
+    await flushPromises();
+    expect(wrapper.text()).not.toContain('Refreshing osidb-bot cache');
+    expect(wrapper.text()).toContain('Loading osidb-bot metrics');
+
+    publish(snapshot(2, 10, 2));
+    await flushPromises();
+    expect(wrapper.text()).toContain('Refreshing osidb-bot cache… 2 / 10 flaws refreshed');
+    // The bar tracks the exact delivery ratio: 2 of 10 flaws so far.
+    expect(wrapper.get('[role="progressbar"]').attributes('aria-valuenow')).toBe('20');
+
+    publish(snapshot(7, 10, 7));
+    await flushPromises();
+    expect(wrapper.text()).toContain('Refreshing osidb-bot cache… 7 / 10 flaws refreshed');
+
+    publish(snapshot(10, 10, 10));
+    await flushPromises();
+    expect(wrapper.text()).not.toContain('Refreshing osidb-bot cache');
+    expect(wrapper.text()).toContain('10 / 10 flaws received');
+  });
+
+  it('appends the refresh time estimate once a later page has grown the refreshed count', async () => {
+    const startedAt = new Date('2026-11-12T12:00:00.000Z');
+    vi.useFakeTimers({ toFake: ['Date'], now: startedAt });
+    getBot.mockReset().mockReturnValue(new Promise(() => {}));
+    wrapper = mountWithConfig(KpiMetrics);
+    await flushPromises();
+
+    publish(snapshot(80, 200, 80));
+    await flushPromises();
+    expect(wrapper.text()).toContain('Refreshing osidb-bot cache… 80 / 200 flaws refreshed');
+    expect(wrapper.text()).not.toContain('· ~');
+
+    vi.setSystemTime(new Date(startedAt.getTime() + 10_000));
+    publish(snapshot(160, 200, 160));
+    await flushPromises();
+    expect(wrapper.get('span.d-block[role="status"]').text())
+      .toMatch(/160 \/ 200 flaws refreshed\s*· ~5s remaining/);
+  });
+
+  it('caps the delivery bar at 100 percent when the server over-delivers the selection', async () => {
+    getBot.mockReset().mockReturnValue(new Promise(() => {}));
+    wrapper = mountWithConfig(KpiMetrics);
+    await flushPromises();
+    publish(snapshot(1200, 1600));
+    await flushPromises();
+    expect(wrapper.get('[role="progressbar"]').attributes('aria-valuenow')).toBe('75');
+    publish(snapshot(1800, 1600));
+    await flushPromises();
+    expect(wrapper.find('[role="progressbar"]').exists()).toBe(false);
+    expect(wrapper.text()).toContain('1800 / 1600 flaws received');
+  });
+
+  it('appends the page time estimate once a later page has grown the delivery', async () => {
+    const startedAt = new Date('2026-11-12T12:00:00.000Z');
+    vi.useFakeTimers({ toFake: ['Date'], now: startedAt });
+    getBot.mockReset().mockReturnValue(new Promise(() => {}));
+    wrapper = mountWithConfig(KpiMetrics);
+    await flushPromises();
+
+    publish(snapshot(1000, 4000));
+    await flushPromises();
+    expect(wrapper.text()).toContain('1000 / 4000 flaws received');
+    expect(wrapper.text()).not.toContain('· ~');
+
+    vi.setSystemTime(new Date(startedAt.getTime() + 5_000));
+    publish(snapshot(2000, 4000));
+    await flushPromises();
+    expect(wrapper.get('span[role="status"]').text()).toMatch(
+      /2000 \/ 4000 flaws received\s*· ~10s remaining/,
+    );
+  });
+
+  it.each([
+    { name: 'ten seconds', elapsed: 10_000, estimate: '~10s remaining' },
+    { name: 'a fraction of a second clamped up to one second', elapsed: 250, estimate: '~1s remaining' },
+    { name: 'fifty-nine seconds', elapsed: 59_000, estimate: '~59s remaining' },
+    { name: 'one minute', elapsed: 60_000, estimate: '~1 min remaining' },
+    { name: 'two minutes', elapsed: 120_000, estimate: '~2 min remaining' },
+    { name: 'ninety seconds rounding up to two minutes', elapsed: 90_000, estimate: '~2 min remaining' },
+    { name: 'fifty-nine minutes', elapsed: 59 * 60_000, estimate: '~59 min remaining' },
+    { name: 'one hour', elapsed: 60 * 60_000, estimate: '~1 h remaining' },
+  ])('formats the page time estimate as $name', async ({ elapsed, estimate }) => {
+    const startedAt = new Date('2026-11-12T12:00:00.000Z');
+    vi.useFakeTimers({ toFake: ['Date'], now: startedAt });
+    getBot.mockReset().mockReturnValue(new Promise(() => {}));
+    wrapper = mountWithConfig(KpiMetrics);
+    await flushPromises();
+    publish(snapshot(1000, 3000));
+    vi.setSystemTime(new Date(startedAt.getTime() + elapsed));
+    publish(snapshot(2000, 3000));
+    await flushPromises();
+    expect(wrapper.text()).toContain(`· ${estimate}`);
   });
 });
