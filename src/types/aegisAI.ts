@@ -212,9 +212,9 @@ export type AegisBotKpiPage = {
   last_cve?: null | string;
   // Fingerprint of the selection revision this page was served from; echoed
   // back so concurrent server-side refreshes cannot change the selection
+  progress?: AegisBotKpiProgress;
   // mid-run (the server answers 409 when the pinned revision is gone).
   selection_id?: null | string;
-  progress?: AegisBotKpiProgress;
   total_flaws_processed: number;
 };
 

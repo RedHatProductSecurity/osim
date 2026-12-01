@@ -253,26 +253,6 @@ export class AegisAIService {
     });
   }
 
-  private async fetchBotKpiRun(
-    query: AegisKpiQuery, options: AegisBotKpiOptions, fetchId: number,
-    onProgress?: AegisBotKpiProgressCallback,
-  ): Promise<AegisBotKpiMetrics> {
-    for (let run = 0; ; run++) {
-      try {
-        return await this.fetchBotKpiPages(query, options, fetchId, onProgress);
-      } catch (error) {
-        if (!isKpiSelectionRestart(error)) throw error;
-        // The server dropped the selection this run was pinned to (newer
-        // selections displaced it); one fresh start is bounded and cheap
-        // when the cache is warm. A second restart means the selection is
-        // churning faster than a run can finish.
-        if (run > 0) {
-          throw new Error('The osidb-bot KPI selection kept changing. Select Refresh.');
-        }
-      }
-    }
-  }
-
   private async fetchBotKpiPages(
     query: AegisKpiQuery, options: AegisBotKpiOptions, fetchId: number,
     onProgress?: AegisBotKpiProgressCallback,
@@ -294,6 +274,26 @@ export class AegisAIService {
       if (!nextLastCve) return snapshot;
     }
     throw new Error('osidb-bot KPI pagination did not complete after 200 pages.');
+  }
+
+  private async fetchBotKpiRun(
+    query: AegisKpiQuery, options: AegisBotKpiOptions, fetchId: number,
+    onProgress?: AegisBotKpiProgressCallback,
+  ): Promise<AegisBotKpiMetrics> {
+    for (let run = 0; ; run++) {
+      try {
+        return await this.fetchBotKpiPages(query, options, fetchId, onProgress);
+      } catch (error) {
+        if (!isKpiSelectionRestart(error)) throw error;
+        // The server dropped the selection this run was pinned to (newer
+        // selections displaced it); one fresh start is bounded and cheap
+        // when the cache is warm. A second restart means the selection is
+        // churning faster than a run can finish.
+        if (run > 0) {
+          throw new Error('The osidb-bot KPI selection kept changing. Select Refresh.');
+        }
+      }
+    }
   }
 
   private async fetchKpi(config: AegisAIGetFetchOptions | AegisAIPostFetchOptions) {
