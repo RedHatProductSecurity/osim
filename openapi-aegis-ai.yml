@@ -1,231 +1,1192 @@
-openapi: 3.1.0
+components:
+  schemas:
+    BotFeatureKPI:
+      description: Per-feature KPI metrics for osidb-bot auto-processing.
+      properties:
+        acceptance_rate:
+          description: Percentage of compared fields kept unchanged, kept / (kept
+            + modified) * 100 (0.0-100.0)
+          maximum: 100.0
+          minimum: 0.0
+          title: Acceptance Rate
+          type: number
+        avg_confidence:
+          anyOf:
+          - maximum: 1.0
+            minimum: 0.0
+            type: number
+          - type: 'null'
+          description: Average confidence score across entries that reported one.
+            None when no entry recorded a confidence value.
+          title: Avg Confidence
+        avg_data_quality:
+          anyOf:
+          - maximum: 1.0
+            minimum: 0.0
+            type: number
+          - type: 'null'
+          description: Average data_quality score across entries that reported one.
+            None when no entry recorded a data_quality value.
+          title: Avg Data Quality
+        avg_suggestion_deviation:
+          anyOf:
+          - maximum: 1.0
+            minimum: 0.0
+            type: number
+          - type: 'null'
+          description: Average normalized deviation (0.0 = exact match, 1.0 = maximum
+            divergence) between modified suggestions and current values, using the
+            same weighted scoring as evals. None when no deviation data is available.
+          title: Avg Suggestion Deviation
+        kept:
+          description: Fields whose latest bot suggestion still matches the current
+            OSIDB value
+          minimum: 0.0
+          title: Kept
+          type: integer
+        modified:
+          description: Fields whose latest bot suggestion differs from the current
+            OSIDB value
+          minimum: 0.0
+          title: Modified
+          type: integer
+        skipped:
+          description: Flaw fields the bot skipped on quality gates (type=AI-Bot-Skipped),
+            counted once per field even if it was re-skipped (only possible via `osidb-bot
+            --force`).
+          minimum: 0.0
+          title: Skipped
+          type: integer
+        suggested:
+          description: Flaw fields the bot made a suggestion for (type=AI-Bot), counted
+            once per field even if it was re-suggested (only possible via `osidb-bot
+            --force`). Because kept and modified reflect one accept-or-modify decision
+            per field (the latest suggestion only), suggested is >= kept + modified
+            -- a checkable data-integrity bound.
+          minimum: 0.0
+          title: Suggested
+          type: integer
+      required:
+      - suggested
+      - skipped
+      - kept
+      - modified
+      - acceptance_rate
+      title: BotFeatureKPI
+      type: object
+    BotKPIEntry:
+      description: 'A compact bot record, included with detail=true.
+
+
+        For each CVE/feature, count suggestions and skips once and compare only the
+
+        latest in-window suggestion. Deviation is against the current flaw value,
+
+        not a historical snapshot. Null deviation means the record was not scored.'
+      properties:
+        aegis_version:
+          default: ''
+          description: Empty for unknown historical versions
+          title: Aegis Version
+          type: string
+        confidence:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Confidence
+        cve_id:
+          title: Cve Id
+          type: string
+        data_quality:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Data Quality
+        datetime:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Datetime
+        deviation:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Deviation
+        feature:
+          title: Feature
+          type: string
+        type:
+          title: Type
+          type: string
+      required:
+      - cve_id
+      - feature
+      - datetime
+      - type
+      - deviation
+      - data_quality
+      - confidence
+      title: BotKPIEntry
+      type: object
+    BotKPIProgress:
+      description: osidb-bot KPI cache and delivery progress for a paginated response.
+      properties:
+        complete:
+          description: True when every selected flaw is refreshed in the cache.
+          title: Complete
+          type: boolean
+        delivered_flaws:
+          description: Of the selected flaws, those delivered through this page's
+            last flaw -- the cumulative count a paginating client has received once
+            it appends this page's entries.
+          minimum: 0.0
+          title: Delivered Flaws
+          type: integer
+        refreshed_flaws:
+          description: Of the selected flaws, those already refreshed in the KPI cache
+            at the time of this response.
+          minimum: 0.0
+          title: Refreshed Flaws
+          type: integer
+        selected_flaws:
+          description: Flaws matching the request's selection filters.
+          minimum: 0.0
+          title: Selected Flaws
+          type: integer
+      required:
+      - selected_flaws
+      - refreshed_flaws
+      - delivered_flaws
+      - complete
+      title: BotKPIProgress
+      type: object
+    BotKPIResponse:
+      description: 'Response model for osidb-bot KPI metrics endpoint.
+
+
+        The response is paginated over the selected flaws: each page carries the
+
+        detail ``entries`` for its slice of the selection, a ``progress`` block,
+
+        and a ``last_cve`` to continue from (absent/null on the final page).
+
+        Intermediate pages carry placeholder aggregates (``total_flaws_processed``
+
+        0, empty ``features``); the final page carries the complete aggregate.
+
+        The ``limit`` request parameter is the page size; a selection that fits
+
+        one page is served as a single final page.'
+      properties:
+        available_components:
+          anyOf:
+          - items:
+              type: string
+            type: array
+          - type: 'null'
+          description: Sorted unique affected components in the selected bot flaws,
+            only with detail=true on the final page of a paginated response
+          title: Available Components
+        entries:
+          anyOf:
+          - items:
+              $ref: '#/components/schemas/BotKPIEntry'
+            type: array
+          - type: 'null'
+          description: Compact suggestion/skip records for this page's flaws, only
+            with detail=true
+          title: Entries
+        features:
+          additionalProperties:
+            $ref: '#/components/schemas/BotFeatureKPI'
+          description: Per-feature KPI metrics keyed by field name. Empty placeholder
+            on non-final pages of a paginated response.
+          title: Features
+          type: object
+        last_cve:
+          anyOf:
+          - pattern: ^CVE-[0-9]{4}-[0-9]{4,16}$
+            type: string
+          - type: 'null'
+          description: CVE ID of the last flaw delivered by this page; pass it back
+            as the last_cve query parameter to fetch the next page. Absent (or null)
+            on the final page.
+          title: Last Cve
+        progress:
+          anyOf:
+          - $ref: '#/components/schemas/BotKPIProgress'
+          - type: 'null'
+          description: Cache refresh progress, present on every paginated response.
+            complete=true reports that the cache holds every selected flaw at its
+            current OSIDB watermark; delivery may still continue via last_cve.
+        selection_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: Fingerprint of the selection this page belongs to; pass it
+            back as the selection_id query parameter on continuation requests so every
+            page of the run is served from the same selection. A 409 response means
+            the pinned selection is no longer cached and the run must restart from
+            the first page.
+          title: Selection Id
+        total_flaws_processed:
+          description: 'Number of bot-processed flaws that contributed to the result:
+            those with at least one suggestion whose timestamp falls in the selected
+            time range, or all bot-processed flaws when no range is given. Placeholder
+            0 on non-final pages of a paginated response.'
+          minimum: 0.0
+          title: Total Flaws Processed
+          type: integer
+      required:
+      - total_flaws_processed
+      - features
+      title: BotKPIResponse
+      type: object
+    CVEFeatureName:
+      enum:
+      - suggest-impact
+      - suggest-cwe
+      - suggest-description
+      - suggest-statement
+      - suggest-affected-components
+      - identify-pii
+      - cvss-diff-explainer
+      - quality-review
+      - suggest-affected-packages
+      - query-affected-components
+      - suggest-manifest-component-and-state
+      title: CVEFeatureName
+      type: string
+    CVEMultiAnalysisRequest:
+      additionalProperties: true
+      properties:
+        agent:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: 'Agent to use: ''public'' (no OSIDB tools) or ''redhat'' (with
+            OSIDB tools). Defaults to the server-configured agent (AEGIS_WEB_FEATURE_AGENT).'
+          title: Agent
+        cve_id:
+          description: CVE identifier (e.g. CVE-2025-12345)
+          pattern: ^CVE-[0-9]{4}-[0-9]{4,16}$
+          title: Cve Id
+          type: string
+        features:
+          anyOf:
+          - items:
+              type: string
+            type: array
+          - type: 'null'
+          description: Feature names to run. If omitted or empty, a default set of
+            stable features is run.
+          title: Features
+        steering_notes:
+          anyOf:
+          - maxLength: 5000
+            type: string
+          - type: 'null'
+          description: Internal analyst notes providing additional flaw context
+          title: Steering Notes
+      required:
+      - cve_id
+      title: CVEMultiAnalysisRequest
+      type: object
+    CVEMultiAnalysisResponse:
+      properties:
+        errors:
+          additionalProperties:
+            $ref: '#/components/schemas/FeatureError'
+          description: Feature name to error detail (only for failures).
+          title: Errors
+          type: object
+        results:
+          additionalProperties: true
+          description: Feature name to output model (or null on failure).
+          title: Results
+          type: object
+      title: CVEMultiAnalysisResponse
+      type: object
+    CVESingleAnalysisRequest:
+      additionalProperties: true
+      properties:
+        agent:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: 'Agent to use: ''public'' (no OSIDB tools) or ''redhat'' (with
+            OSIDB tools). Defaults to the server-configured agent (AEGIS_WEB_FEATURE_AGENT).'
+          title: Agent
+        cve_id:
+          description: CVE identifier (e.g. CVE-2025-12345)
+          pattern: ^CVE-[0-9]{4}-[0-9]{4,16}$
+          title: Cve Id
+          type: string
+        steering_notes:
+          anyOf:
+          - maxLength: 5000
+            type: string
+          - type: 'null'
+          description: Internal analyst notes providing additional flaw context
+          title: Steering Notes
+      required:
+      - cve_id
+      title: CVESingleAnalysisRequest
+      type: object
+    ComponentFeatureName:
+      enum:
+      - component-intelligence
+      title: ComponentFeatureName
+      type: string
+    ErrorResponse:
+      properties:
+        detail:
+          title: Detail
+          type: string
+      required:
+      - detail
+      title: ErrorResponse
+      type: object
+    FeatureError:
+      properties:
+        detail:
+          description: Human-readable error message
+          title: Detail
+          type: string
+        error:
+          description: Exception class name
+          title: Error
+          type: string
+      required:
+      - error
+      - detail
+      title: FeatureError
+      type: object
+    FeatureKPI:
+      description: 'Feature KPI model for CVE analysis feedback.
+
+
+        Contains the acceptance score percentage and filtered log entries for a feature.
+
+        Entries include both standard user feedback and programmatic (automatic) feedback.'
+      properties:
+        acceptance_percentage:
+          description: Acceptance score as a percentage (0.0 to 100.0, e.g., 75.0
+            for 75%)
+          maximum: 100.0
+          minimum: 0.0
+          title: Acceptance Percentage
+          type: number
+        available_versions:
+          anyOf:
+          - items:
+              type: string
+            type: array
+          - type: 'null'
+          description: Unfiltered versions for this feature, including superseded
+            programmatic records; only with detail=true. Empty string means unknown.
+          title: Available Versions
+        entries:
+          description: List of log entries filtered by feature, sorted by datetime
+          items:
+            $ref: '#/components/schemas/KPIEntry'
+          title: Entries
+          type: array
+      required:
+      - acceptance_percentage
+      - entries
+      title: FeatureKPI
+      type: object
+    Feedback:
+      description: 'Data structure for feedback.
+
+
+        All fields are stored without modification to preserve original data.
+
+        CSV escaping is handled automatically by the csv library during logging.'
+      properties:
+        accept:
+          default: false
+          title: Accept
+          type: boolean
+        actual:
+          anyOf:
+          - maxLength: 5000
+            type: string
+          - type: 'null'
+          default: ''
+          title: Actual
+        cve_id:
+          pattern: ^CVE-[0-9]{4}-[0-9]{4,16}$
+          title: Cve Id
+          type: string
+        email:
+          maxLength: 100
+          minLength: 1
+          title: Email
+          type: string
+        expected:
+          anyOf:
+          - maxLength: 5000
+            type: string
+          - type: 'null'
+          default: ''
+          title: Expected
+        feature:
+          maxLength: 100
+          minLength: 1
+          title: Feature
+          type: string
+        rejection_comment:
+          anyOf:
+          - maxLength: 5000
+            type: string
+          - type: 'null'
+          default: ''
+          title: Rejection Comment
+        request_time:
+          anyOf:
+          - maxLength: 50
+            type: string
+          - type: 'null'
+          default: ''
+          title: Request Time
+      required:
+      - feature
+      - cve_id
+      - email
+      title: Feedback
+      type: object
+    HTTPValidationError:
+      properties:
+        detail:
+          items:
+            $ref: '#/components/schemas/ValidationError'
+          title: Detail
+          type: array
+      title: HTTPValidationError
+      type: object
+    KPIComponentDetails:
+      description: 'Component-level feedback diff for a KPI entry.
+
+
+        Populated only for component features when ``detail=true`` is passed to the
+
+        KPI endpoint.'
+      properties:
+        suggested_components:
+          anyOf:
+          - items:
+              type: string
+            type: array
+          - type: 'null'
+          description: Components suggested by AEGIS
+          title: Suggested Components
+      title: KPIComponentDetails
+      type: object
+    KPIEntry:
+      description: 'Individual KPI entry model.
+
+
+        Contains datetime, acceptance status, and AEGIS version for a feedback entry.
+
+        When ``detail=true`` is passed to the KPI endpoint, optional fields are
+
+        populated with CVE and component feedback context.'
+      properties:
+        accepted:
+          description: Whether the feedback was accepted
+          title: Accepted
+          type: boolean
+        aegis_version:
+          default: ''
+          description: AEGIS version at time of feedback (may be empty string if not
+            available)
+          title: Aegis Version
+          type: string
+        components:
+          anyOf:
+          - $ref: '#/components/schemas/KPIComponentDetails'
+          - type: 'null'
+          description: Component feedback diff (included when detail=true for component
+            features)
+        cve_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: CVE identifier (included when detail=true)
+          title: Cve Id
+        datetime:
+          description: 'Timestamp of the feedback entry (format: YYYY-MM-DD HH:MM:SS.mmm
+            or YYYY-MM-DD HH:MM:SS)'
+          title: Datetime
+          type: string
+        feedback_source:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: 'Feedback origin: manual or programmatic (included when detail=true)'
+          title: Feedback Source
+      required:
+      - datetime
+      - accepted
+      title: KPIEntry
+      type: object
+    ProgrammaticFeedback:
+      additionalProperties: false
+      description: 'Data structure for programmatic feedback collected when user saves
+        a flaw.
+
+
+        Captures the AI suggested value and the actual submitted value for comparison.
+
+        The acceptance_score and llmjudge_explanation are calculated server-side
+
+        and should not be sent by clients.'
+      properties:
+        cve_id:
+          pattern: ^CVE-[0-9]{4}-[0-9]{4,16}$
+          title: Cve Id
+          type: string
+        email:
+          maxLength: 100
+          minLength: 1
+          title: Email
+          type: string
+        feature:
+          maxLength: 100
+          minLength: 1
+          title: Feature
+          type: string
+        submitted_value:
+          anyOf:
+          - maxLength: 5000
+            type: string
+          - type: 'null'
+          default: ''
+          title: Submitted Value
+        suggested_value:
+          anyOf:
+          - maxLength: 5000
+            type: string
+          - type: 'null'
+          default: ''
+          title: Suggested Value
+      required:
+      - feature
+      - cve_id
+      - email
+      title: ProgrammaticFeedback
+      type: object
+    SortOrder:
+      description: Sort order for datetime field.
+      enum:
+      - asc
+      - desc
+      title: SortOrder
+      type: string
+    ValidationError:
+      properties:
+        ctx:
+          title: Context
+          type: object
+        input:
+          title: Input
+        loc:
+          items:
+            anyOf:
+            - type: string
+            - type: integer
+          title: Location
+          type: array
+        msg:
+          title: Message
+          type: string
+        type:
+          title: Error Type
+          type: string
+      required:
+      - loc
+      - msg
+      - type
+      title: ValidationError
+      type: object
+  securitySchemes:
+    ApiKeyAuth:
+      in: header
+      name: X-API-Key
+      type: apiKey
 info:
-  title: Aegis REST-API
   description: A simple web console and REST API for Aegis.
+  title: Aegis REST-API
   version: v1
+openapi: 3.1.0
 paths:
   /:
     get:
-      summary: Home
       operationId: home__get
       responses:
         '200':
-          description: Successful Response
           content:
             text/html:
               schema:
                 type: string
-  /api/v1/analysis/cve:
-    get:
-      summary: Cve Analysis
-      operationId: cve_analysis_api_v1_analysis_cve_get
-      parameters:
-      - name: feature
-        in: query
-        required: true
-        schema:
-          $ref: '#/components/schemas/aegis_ai_web__src__main__ComponentFeatureName__1'
-      - name: cve_id
-        in: query
-        required: true
-        schema:
-          type: string
-          pattern: ^CVE-[0-9]{4}-[0-9]{4,7}$
-          title: Cve Id
-      - name: detail
-        in: query
-        required: false
-        schema:
-          type: boolean
-          default: false
-          title: Detail
-      responses:
-        '200':
           description: Successful Response
-          content:
-            application/json:
-              schema: {}
-        '422':
-          description: Validation Error
+        '429': &id001
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/HTTPValidationError'
-  /api/v1/analysis/cve/{feature}:
-    post:
-      summary: Cve Analysis With Body
-      operationId: cve_analysis_with_body_api_v1_analysis_cve__feature__post
-      parameters:
-      - name: feature
-        in: path
-        required: true
-        schema:
-          $ref: '#/components/schemas/aegis_ai_web__src__main__ComponentFeatureName__1'
-      - name: detail
-        in: query
-        required: false
-        schema:
-          type: boolean
-          default: false
-          title: Detail
-      responses:
-        '200':
-          description: Successful Response
-          content:
-            application/json:
-              schema: {}
-        '422':
-          description: Validation Error
+                $ref: '#/components/schemas/ErrorResponse'
+          description: Too Many Requests
+        default: &id002
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/HTTPValidationError'
+                $ref: '#/components/schemas/ErrorResponse'
+          description: Unexpected error
+      summary: Home
   /api/v1/analysis/component:
     get:
-      summary: Component Analysis
       operationId: component_analysis_api_v1_analysis_component_get
       parameters:
-      - name: feature
-        in: query
+      - in: query
+        name: feature
         required: true
         schema:
-          $ref: '#/components/schemas/aegis_ai_web__src__main__ComponentFeatureName'
-      - name: component_name
-        in: query
+          $ref: '#/components/schemas/ComponentFeatureName'
+      - in: query
+        name: component_name
         required: true
         schema:
-          type: string
           title: Component Name
-      - name: detail
-        in: query
+          type: string
+      - in: query
+        name: detail
         required: false
         schema:
-          type: boolean
           default: false
           title: Detail
+          type: boolean
       responses:
         '200':
-          description: Successful Response
           content:
             application/json:
               schema: {}
+          description: Successful Response
         '422':
-          description: Validation Error
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
-  /api/v1/analysis/kpi/cve:
+          description: Validation Error
+        '429': *id001
+        default: *id002
+      summary: Component Analysis
+  /api/v1/analysis/cve:
     get:
-      summary: Get CVE Analysis KPI Metrics
-      description: Retrieve Key Performance Indicator (KPI) metrics for CVE analysis
-        feedback, filtered by feature name. Returns the acceptance score percentage
-        and all matching log entries sorted by datetime. Use feature='all' to get KPIs for all features.
-      operationId: cve_kpi_api_v1_analysis_kpi_cve_get
+      operationId: cve_analysis_api_v1_analysis_cve_get
       parameters:
-      - name: feature
-        in: query
+      - in: query
+        name: feature
         required: true
         schema:
+          $ref: '#/components/schemas/CVEFeatureName'
+      - in: query
+        name: cve_id
+        required: true
+        schema:
+          pattern: ^CVE-[0-9]{4}-[0-9]{4,16}$
+          title: Cve Id
           type: string
+      - in: query
+        name: detail
+        required: false
+        schema:
+          default: false
+          title: Detail
+          type: boolean
+      responses:
+        '200':
+          content:
+            application/json:
+              schema: {}
+          description: Successful Response
+        '422':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+          description: Validation Error
+        '429': *id001
+        default: *id002
+      summary: Cve Analysis
+    post:
+      operationId: cve_multi_analysis_api_v1_analysis_cve_post
+      parameters:
+      - in: query
+        name: detail
+        required: false
+        schema:
+          default: false
+          title: Detail
+          type: boolean
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CVEMultiAnalysisRequest'
+        required: true
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CVEMultiAnalysisResponse'
+          description: Successful Response
+        '422':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+          description: Validation Error
+        '429': *id001
+        default: *id002
+      summary: Cve Multi Analysis
+  /api/v1/analysis/cve/{feature}:
+    post:
+      operationId: cve_analysis_with_body_api_v1_analysis_cve__feature__post
+      parameters:
+      - in: path
+        name: feature
+        required: true
+        schema:
+          $ref: '#/components/schemas/CVEFeatureName'
+      - in: query
+        name: detail
+        required: false
+        schema:
+          default: false
+          title: Detail
+          type: boolean
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CVESingleAnalysisRequest'
+        required: true
+      responses:
+        '200':
+          content:
+            application/json:
+              schema: {}
+          description: Successful Response
+        '422':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+          description: Validation Error
+        '429': *id001
+        default: *id002
+      summary: Cve Analysis With Body
+  /api/v1/analysis/kpi/cve:
+    get:
+      description: Retrieve Key Performance Indicator (KPI) metrics for CVE analysis
+        feedback, filtered by feature name. Returns a dictionary mapping feature names
+        to their KPI responses (acceptance score percentage and all matching log entries
+        sorted by datetime). Use feature='all' to get KPIs for all features. For single
+        feature queries, the dict contains one key-value pair.
+      operationId: cve_kpi_api_v1_analysis_kpi_cve_get
+      parameters:
+      - description: 'Feature name to filter entries by. Valid values include: ''suggest-impact'',
+          ''suggest-cwe'', ''suggest-description'', ''suggest-statement'', ''identify-pii'',
+          ''cvss-diff-explainer'', ''quality-review'', ''suggest-affected-components'',
+          or ''all'' to get KPIs for all features.'
+        in: query
+        name: feature
+        required: true
+        schema:
           description: 'Feature name to filter entries by. Valid values include: ''suggest-impact'',
             ''suggest-cwe'', ''suggest-description'', ''suggest-statement'', ''identify-pii'',
-            ''cvss-diff-explainer'', or ''all'' to get KPIs for all features.'
+            ''cvss-diff-explainer'', ''quality-review'', ''suggest-affected-components'',
+            or ''all'' to get KPIs for all features.'
           examples:
           - suggest-impact
-          - suggest-cwe
-          - suggest-description
+          - quality-review
+          - suggest-affected-components
           - all
           title: Feature
-        description: 'Feature name to filter entries by. Valid values include: ''suggest-impact'',
-          ''suggest-cwe'', ''suggest-description'', ''suggest-statement'', ''identify-pii'',
-          ''cvss-diff-explainer'', or ''all'' to get KPIs for all features.'
-      - name: order
+          type: string
+      - description: Sort order for datetime field. Must be 'asc' (ascending, oldest
+          first) or 'desc' (descending, newest first). Defaults to 'asc'.
         in: query
+        name: order
         required: false
         schema:
           $ref: '#/components/schemas/SortOrder'
+          default: asc
           description: Sort order for datetime field. Must be 'asc' (ascending, oldest
             first) or 'desc' (descending, newest first). Defaults to 'asc'.
           examples:
           - asc
           - desc
-          default: asc
-        description: Sort order for datetime field. Must be 'asc' (ascending, oldest
-          first) or 'desc' (descending, newest first). Defaults to 'asc'.
+      - description: Optional exact CVE identifier filter (e.g. CVE-2025-1234).
+        in: query
+        name: cve_id
+        required: false
+        schema:
+          anyOf:
+          - pattern: ^CVE-[0-9]{4}-[0-9]{4,7}$
+            type: string
+          - type: 'null'
+          description: Optional exact CVE identifier filter (e.g. CVE-2025-1234).
+          examples:
+          - CVE-2025-1234
+          title: Cve Id
+      - description: Optional filter for entries where AEGIS suggested this component
+          name.
+        in: query
+        name: source_component
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: Optional filter for entries where AEGIS suggested this component
+            name.
+          examples:
+          - kernel
+          title: Source Component
+      - description: When true, only include entries where AEGIS suggested two or
+          more components.
+        in: query
+        name: multiple_source_components
+        required: false
+        schema:
+          default: false
+          description: When true, only include entries where AEGIS suggested two or
+            more components.
+          title: Multiple Source Components
+          type: boolean
+      - description: When true, include CVE and component context fields on each entry.
+        in: query
+        name: detail
+        required: false
+        schema:
+          default: false
+          description: When true, include CVE and component context fields on each
+            entry.
+          title: Detail
+          type: boolean
+      - description: Filter all features by the flaw's current affected component
+          in OSIDB.
+        in: query
+        name: component
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: Filter all features by the flaw's current affected component
+            in OSIDB.
+          title: Component
+      - description: Inclusive feedback timestamp lower bound (ISO 8601; UTC if no
+          timezone).
+        in: query
+        name: recorded_after
+        required: false
+        schema:
+          anyOf:
+          - format: date-time
+            type: string
+          - type: 'null'
+          description: Inclusive feedback timestamp lower bound (ISO 8601; UTC if
+            no timezone).
+          title: Recorded After
+      - description: Inclusive feedback timestamp upper bound (ISO 8601; UTC if no
+          timezone).
+        in: query
+        name: recorded_before
+        required: false
+        schema:
+          anyOf:
+          - format: date-time
+            type: string
+          - type: 'null'
+          description: Inclusive feedback timestamp upper bound (ISO 8601; UTC if
+            no timezone).
+          title: Recorded Before
+      - description: Allowed Aegis versions/builds; repeat for multiple versions,
+          empty string for unknown.
+        in: query
+        name: aegis_version
+        required: false
+        schema:
+          anyOf:
+          - items:
+              type: string
+            type: array
+          - type: 'null'
+          description: Allowed Aegis versions/builds; repeat for multiple versions,
+            empty string for unknown.
+          title: Aegis Version
       responses:
         '200':
-          description: Successful response with KPI metrics. When feature='all', returns
-            a JSON object with each feature name as a key and its FeatureKPI as the value.
           content:
             application/json:
-              schema:
-                oneOf:
-                - $ref: '#/components/schemas/FeatureKPI'
-                - type: object
-                  additionalProperties:
-                    $ref: '#/components/schemas/FeatureKPI'
-                  description: Response when feature='all'. Keys are feature names, values
-                    are FeatureKPI objects.
               examples:
                 all_features:
                   summary: Response when feature='all'
                   value:
+                    suggest-cwe:
+                      acceptance_percentage: 50.0
+                      entries: []
                     suggest-impact:
                       acceptance_percentage: 75.0
-                      entries:
-                      - datetime: '2025-01-15 10:30:45.123'
-                        accepted: true
-                        aegis_version: 1.0.0
-                    suggest-cwe:
-                      acceptance_percentage: 80.0
-                      entries:
-                      - datetime: '2025-01-15 11:00:00.456'
-                        accepted: true
-                        aegis_version: 1.0.0
-                with_entries:
-                  summary: Response with multiple entries
-                  value:
-                    acceptance_percentage: 75.0
-                    entries:
-                    - datetime: '2025-01-15 10:30:45.123'
-                      accepted: true
-                      aegis_version: 1.0.0
-                    - datetime: '2025-01-15 11:00:00.456'
-                      accepted: true
-                      aegis_version: 1.0.0
-                    - datetime: '2025-01-15 11:30:15.789'
-                      accepted: false
-                      aegis_version: 1.0.0
-                    - datetime: '2025-01-15 12:00:30.012'
-                      accepted: true
-                      aegis_version: 1.0.0
+                      entries: []
                 empty_response:
                   summary: Response when no entries exist for feature
                   value:
-                    acceptance_percentage: 0.0
-                    entries: []
+                    suggest-impact:
+                      acceptance_percentage: 0.0
+                      entries: []
+                single_feature:
+                  summary: Response for single feature query
+                  value:
+                    suggest-impact:
+                      acceptance_percentage: 75.0
+                      entries:
+                      - accepted: true
+                        aegis_version: 1.0.0
+                        datetime: '2025-01-15 10:30:45.123'
+                      - accepted: true
+                        aegis_version: 1.0.0
+                        datetime: '2025-01-15 11:00:00.456'
+                      - accepted: false
+                        aegis_version: 1.0.0
+                        datetime: '2025-01-15 11:30:15.789'
+                      - accepted: true
+                        aegis_version: 1.0.0
+                        datetime: '2025-01-15 12:00:30.012'
+              schema:
+                additionalProperties:
+                  $ref: '#/components/schemas/FeatureKPI'
+                title: Response Cve Kpi Api V1 Analysis Kpi Cve Get
+                type: object
+          description: Successful response with KPI metrics
         '422':
-          description: Validation error - invalid order parameter or missing feature
           content:
             application/json:
               example:
                 detail:
-                - type: missing
-                  loc:
+                - loc:
                   - query
                   - feature
                   msg: Field required
+                  type: missing
+          description: Validation error - invalid order parameter or missing feature
+        '429': *id001
         '500':
-          description: Internal server error
           content:
             application/json:
               example:
                 detail: 'Error retrieving KPI data for feature ''suggest-impact'':
                   <error message>'
+          description: Internal server error
+        default: *id002
+      summary: Get CVE Analysis KPI Metrics
+  /api/v1/analysis/kpi/osidb-bot:
+    get:
+      description: 'Retrieve KPI metrics for flaws auto-processed by the osidb-bot.
+        Compares bot suggestions against current flaw values to measure how often
+        analysts keep, modify, or skip bot suggestions. Only flaws in DONE workflow
+        state are included. Results are served in limit-sized pages, each refreshing
+        exactly its own slice''s stale flaws from OSIDB, so per-request flaw refreshes
+        are bounded by the page size. The run''s first request validates the selection
+        index: a cheap delta query when a valid stamp exists, but one full OSIDB index
+        scan (about 150 seconds for 72k flaws) when it does not -- limit bounds the
+        page size, not total request time. Every page honestly reports the cached
+        fraction via the progress block. Responses are paginated over the selected
+        flaws, each carrying that slice''s detail entries, a progress block, and the
+        last_cve to continue from; the final page carries the aggregate metrics. Each
+        page also carries the selection_id of the revision it was served from -- passing
+        it back pins the run to that selection, so concurrent refreshes cannot change
+        the selection mid-run (a 409 response means the pinned selection is gone and
+        the run must restart). A selection that fits one page is served as a single
+        final page.'
+      operationId: osidb_bot_kpi_api_v1_analysis_kpi_osidb_bot_get
+      parameters:
+      - description: Only include flaws updated after this ISO 8601 datetime (e.g.
+          2025-01-01T00:00:00Z).
+        in: query
+        name: changed_after
+        required: false
+        schema:
+          anyOf:
+          - format: date-time
+            type: string
+          - type: 'null'
+          description: Only include flaws updated after this ISO 8601 datetime (e.g.
+            2025-01-01T00:00:00Z).
+          title: Changed After
+      - description: Only include flaws updated before this ISO 8601 datetime.
+        in: query
+        name: changed_before
+        required: false
+        schema:
+          anyOf:
+          - format: date-time
+            type: string
+          - type: 'null'
+          description: Only include flaws updated before this ISO 8601 datetime.
+          title: Changed Before
+      - description: Scope KPI metrics to flaws affecting this component, e.g. 'kernel'.
+        in: query
+        name: component
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: Scope KPI metrics to flaws affecting this component, e.g. 'kernel'.
+          title: Component
+      - description: Include compact suggestion/skip records and unique affected components.
+          History compares suggestions with current OSIDB values, not past snapshots.
+        in: query
+        name: detail
+        required: false
+        schema:
+          default: false
+          description: Include compact suggestion/skip records and unique affected
+            components. History compares suggestions with current OSIDB values, not
+            past snapshots.
+          title: Detail
+          type: boolean
+      - description: Inclusive suggestion timestamp lower bound; does not filter flaw
+          updated_dt.
+        in: query
+        name: recorded_after
+        required: false
+        schema:
+          anyOf:
+          - format: date-time
+            type: string
+          - type: 'null'
+          description: Inclusive suggestion timestamp lower bound; does not filter
+            flaw updated_dt.
+          title: Recorded After
+      - description: Inclusive suggestion timestamp upper bound; does not filter flaw
+          updated_dt.
+        in: query
+        name: recorded_before
+        required: false
+        schema:
+          anyOf:
+          - format: date-time
+            type: string
+          - type: 'null'
+          description: Inclusive suggestion timestamp upper bound; does not filter
+            flaw updated_dt.
+          title: Recorded Before
+      - description: Allowed Aegis versions/builds; repeat for multiple versions,
+          empty string for unknown.
+        in: query
+        name: aegis_version
+        required: false
+        schema:
+          anyOf:
+          - items:
+              type: string
+            type: array
+          - type: 'null'
+          description: Allowed Aegis versions/builds; repeat for multiple versions,
+            empty string for unknown.
+          title: Aegis Version
+      - description: 'Pagination continuation: the last_cve value returned by the
+          previous page. Omit for the first page.'
+        in: query
+        name: last_cve
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: 'Pagination continuation: the last_cve value returned by the
+            previous page. Omit for the first page.'
+          title: Last Cve
+      - description: The selection_id returned by the previous page; binds the run
+          to that selection so concurrent refreshes cannot change it mid-run. Omit
+          on the first page.
+        in: query
+        name: selection_id
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: The selection_id returned by the previous page; binds the run
+            to that selection so concurrent refreshes cannot change it mid-run. Omit
+            on the first page.
+          title: Selection Id
+      - description: Maximum number of flaws served (and refreshed) per page.
+        in: query
+        name: limit
+        required: false
+        schema:
+          default: 400
+          description: Maximum number of flaws served (and refreshed) per page.
+          maximum: 1000
+          minimum: 1
+          title: Limit
+          type: integer
+      responses:
+        '200':
+          content:
+            application/json:
+              example:
+                features:
+                  impact:
+                    acceptance_rate: 84.6
+                    avg_confidence: 0.82
+                    avg_data_quality: 0.85
+                    avg_suggestion_deviation: 0.35
+                    kept: 110
+                    modified: 20
+                    skipped: 12
+                    suggested: 133
+                progress:
+                  complete: true
+                  delivered_flaws: 142
+                  refreshed_flaws: 142
+                  selected_flaws: 142
+                total_flaws_processed: 142
+              schema:
+                $ref: '#/components/schemas/BotKPIResponse'
+          description: Successful response with bot KPI metrics
+        '409':
+          content:
+            application/json:
+              example:
+                detail: The KPI selection changed during pagination; restart from
+                  the first page without last_cve.
+          description: The pinned selection is no longer cached; restart pagination
+        '422':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+          description: Validation Error
+        '429': *id001
+        '503':
+          content:
+            application/json:
+              example:
+                detail: Unable to connect to OSIDB.
+          description: OSIDB is unreachable
+        default: *id002
+      summary: Get osidb-bot KPI Metrics
   /api/v1/feedback:
     post:
-      summary: Save Feedback
       description: 'Receive feedback and log it to CSV file.
 
 
@@ -239,175 +1200,57 @@ paths:
         required: true
       responses:
         '200':
-          description: Successful Response
           content:
             application/json:
               schema: {}
+          description: Successful Response
         '422':
-          description: Validation Error
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
-components:
-  schemas:
-    Feedback:
-      properties:
-        feature:
-          type: string
-          maxLength: 100
-          title: Feature
-        cve_id:
-          anyOf:
-          - type: string
-            maxLength: 50
-            pattern: ^CVE-[0-9]{4}-[0-9]{4,7}$
-          - type: 'null'
-          title: Cve Id
-          default: ''
-        email:
-          anyOf:
-          - type: string
-            maxLength: 100
-          - type: 'null'
-          title: Email
-          default: ''
-        request_time:
-          anyOf:
-          - type: string
-            maxLength: 50
-          - type: 'null'
-          title: Request Time
-          default: ''
-        actual:
-          anyOf:
-          - type: string
-            maxLength: 5000
-          - type: 'null'
-          title: Actual
-          default: ''
-        expected:
-          anyOf:
-          - type: string
-            maxLength: 5000
-          - type: 'null'
-          title: Expected
-          default: ''
-        accept:
-          type: boolean
-          title: Accept
-          default: false
-        rejection_comment:
-          anyOf:
-          - type: string
-            maxLength: 5000
-          - type: 'null'
-          title: Rejection Comment
-          default: ''
-      type: object
-      required:
-      - feature
-      title: Feedback
-      description: 'Data structure for feedback.
+          description: Validation Error
+        '429': *id001
+        default: *id002
+      summary: Save Feedback
+  /api/v1/programmatic-feedback:
+    post:
+      description: 'Receive programmatic feedback and log it to CSV file.
 
 
-        All fields are stored without modification to preserve original data.
+        This endpoint captures AI suggestion acceptance data when users save flaws,
 
-        CSV escaping is handled automatically by the csv library during logging.'
-    HTTPValidationError:
-      properties:
-        detail:
-          items:
-            $ref: '#/components/schemas/ValidationError'
-          type: array
-          title: Detail
-      type: object
-      title: HTTPValidationError
-    KPIEntry:
-      properties:
-        datetime:
-          type: string
-          title: Datetime
-          description: Timestamp of the feedback entry
-        accepted:
-          type: boolean
-          title: Accepted
-          description: Whether the feedback was accepted
-        aegis_version:
-          type: string
-          title: Aegis Version
-          description: AEGIS version at time of feedback
-      type: object
-      required:
-      - datetime
-      - accepted
-      - aegis_version
-      title: KPIEntry
-      description: 'Individual KPI entry model.
+        including the suggested value and submitted value. The acceptance score is
 
+        calculated server-side based on whether the values match. For features that
 
-        Contains datetime, acceptance status, and AEGIS version for a feedback entry.'
-    FeatureKPI:
-      properties:
-        acceptance_percentage:
-          type: number
-          title: Acceptance Percentage
-          description: Acceptance score as a percentage (0.0 to 100.0, e.g., 75.0 for 75%)
-        entries:
-          items:
-            $ref: '#/components/schemas/KPIEntry'
-          type: array
-          title: Entries
-          description: List of log entries filtered by feature, sorted by datetime
-      type: object
-      required:
-      - acceptance_percentage
-      - entries
-      title: FeatureKPI
-      description: 'Feature KPI model for CVE analysis feedback.
+        support semantic similarity (title, description, statement, mitigation),
 
+        semantic proximity scoring is attempted. If semantic scoring fails or times
+        out,
 
-        Contains the acceptance score percentage and filtered log entries.'
-    SortOrder:
-      type: string
-      enum:
-      - asc
-      - desc
-      title: SortOrder
-      description: Sort order for datetime field.
-    ValidationError:
-      properties:
-        loc:
-          items:
-            anyOf:
-            - type: string
-            - type: integer
-          type: array
-          title: Location
-        msg:
-          type: string
-          title: Message
-        type:
-          type: string
-          title: Error Type
-      type: object
-      required:
-      - loc
-      - msg
-      - type
-      title: ValidationError
-    aegis_ai_web__src__main__ComponentFeatureName:
-      type: string
-      enum:
-      - component-intelligence
-      title: ComponentFeatureName
-    aegis_ai_web__src__main__ComponentFeatureName__1:
-      type: string
-      enum:
-      - suggest-impact
-      - suggest-cwe
-      - suggest-description
-      - suggest-statement
-      - identify-pii
-      - cvss-diff-explainer
-      title: ComponentFeatureName
+        the entry remains with an empty acceptance_score and can be retried later.'
+      operationId: save_programmatic_feedback_api_v1_programmatic_feedback_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProgrammaticFeedback'
+        required: true
+      responses:
+        '200':
+          content:
+            application/json:
+              schema: {}
+          description: Successful Response
+        '422':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+          description: Validation Error
+        '429': *id001
+        default: *id002
+      summary: Save Programmatic Feedback
+security:
+- ApiKeyAuth: []
