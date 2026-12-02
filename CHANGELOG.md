@@ -6,6 +6,9 @@
 * Provide conflict handling solutions for flaw affects operations (`OSIDB-5794`)
 * Show whether each affect was created by a user or by automation in a sortable, filterable Provenance column (`OSIDB-5421`)
 
+### Changed
+* Record rejected Aegis AI-Bot suggestions as appended `AI-Bot-Rejected` `aegis_meta` entries instead of removing the pending entry (`OSIDB-5908`)
+
 ## [2026.11.2]
 
 ### Fixed

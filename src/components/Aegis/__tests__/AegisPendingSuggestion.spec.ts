@@ -135,12 +135,18 @@ describe('pending suggestion indicator', () => {
     ['a pending suggestion superseded by a later change', {
       impact: [pending, { type: 'AI', timestamp: '2026-11-20T11:00:00Z', value: 'LOW' }],
     }],
+    ['a pending suggestion already rejected', {
+      impact: [pending, { type: 'AI-Bot-Rejected', timestamp: '2026-11-20T11:00:00Z', value: 'LOW' }],
+    }],
     ['a trailing AI entry', { impact: [{ type: 'AI', timestamp: '2026-11-20T11:00:00Z', value: 'LOW' }] }],
     ['a trailing Partial AI entry', {
       impact: [{ type: 'Partial AI', timestamp: '2026-11-20T11:00:00Z', value: 'LOW' }],
     }],
     ['a trailing AI-Bot entry', { impact: [{ type: 'AI-Bot', timestamp: '2026-11-20T11:00:00Z', value: 'LOW' }] }],
     ['a trailing AI-Bot-Skipped entry', { impact: [{ type: 'AI-Bot-Skipped', timestamp: '2026-11-20T11:00:00Z' }] }],
+    ['a trailing AI-Bot-Rejected entry', {
+      impact: [{ type: 'AI-Bot-Rejected', timestamp: '2026-11-20T11:00:00Z', value: 'LOW' }],
+    }],
   ])('hides the indicator for %s', (_label, metadata) => {
     tracking.setAegisMetadata(metadata ?? {});
     const wrapper = mountSuggestion();
@@ -338,7 +344,8 @@ describe('valueless pending suggestions', () => {
   });
 
   it('still rejects a valueless pending suggestion', async () => {
-    tracking.setAegisMetadata({ impact: [{ ...structuredClone(pending), value: undefined }] });
+    const valueless = { ...structuredClone(pending), value: undefined };
+    tracking.setAegisMetadata({ impact: [valueless] });
     const wrapper = mountSuggestion();
     await openTooltip(wrapper);
 
@@ -349,14 +356,16 @@ describe('valueless pending suggestions', () => {
     expect(wrapper.emitted('update:modelValue')).toBeUndefined();
     expect(wrapper.find(tooltipSelector).exists()).toBe(false);
     expect(wrapper.find(pendingSelector).exists()).toBe(false);
-    expect(tracking.getAegisMetadata().impact).toBeUndefined();
-    expect(tracking.hasAegisChanges()).toBe(false);
+    expect(tracking.getAegisMetadata().impact).toEqual([
+      valueless,
+      expect.objectContaining({ type: 'AI-Bot-Rejected' }),
+    ]);
+    expect(tracking.hasAegisChanges()).toBe(true);
   });
 
   it('still rejects a pending suggestion with an empty list value', async () => {
-    tracking.setAegisMetadata({
-      components: [{ ...structuredClone(pending), value: [] }],
-    });
+    const emptyListPending = { ...structuredClone(pending), value: [] };
+    tracking.setAegisMetadata({ components: [emptyListPending] });
     const wrapper = mountSuggestion({ fieldName: 'components', modelValue: null });
     await openTooltip(wrapper);
 
@@ -367,8 +376,11 @@ describe('valueless pending suggestions', () => {
     expect(wrapper.emitted('update:modelValue')).toBeUndefined();
     expect(wrapper.find(tooltipSelector).exists()).toBe(false);
     expect(wrapper.find(pendingSelector).exists()).toBe(false);
-    expect(tracking.getAegisMetadata().components).toBeUndefined();
-    expect(tracking.hasAegisChanges()).toBe(false);
+    expect(tracking.getAegisMetadata().components).toEqual([
+      emptyListPending,
+      expect.objectContaining({ type: 'AI-Bot-Rejected', value: [] }),
+    ]);
+    expect(tracking.hasAegisChanges()).toBe(true);
   });
 });
 
@@ -400,7 +412,7 @@ describe('accepting the pending suggestion', () => {
 });
 
 describe('rejecting the pending suggestion', () => {
-  it('removes the pending entry without changing the field value', async () => {
+  it('records an AI-Bot-Rejected entry without changing the field value', async () => {
     tracking.setAegisMetadata({ impact: [structuredClone(pending)] });
     const wrapper = mountSuggestion();
     await openTooltip(wrapper);
@@ -412,8 +424,18 @@ describe('rejecting the pending suggestion', () => {
     expect(wrapper.emitted('update:modelValue')).toBeUndefined();
     expect(wrapper.find(tooltipSelector).exists()).toBe(false);
     expect(wrapper.find(pendingSelector).exists()).toBe(false);
-    expect(tracking.getAegisMetadata().impact).toBeUndefined();
-    expect(tracking.hasAegisChanges()).toBe(false);
+    expect(tracking.getAegisMetadata().impact).toEqual([
+      pending,
+      expect.objectContaining({
+        type: 'AI-Bot-Rejected',
+        value: 'LOW',
+        explanation: pending.explanation,
+        confidence: pending.confidence,
+        data_quality: pending.data_quality,
+        tools_used: pending.tools_used,
+      }),
+    ]);
+    expect(tracking.hasAegisChanges()).toBe(true);
   });
 
   it('keeps earlier field history when rejecting', async () => {
@@ -428,7 +450,11 @@ describe('rejecting the pending suggestion', () => {
 
     await wrapper.get(rejectSelector).trigger('click');
 
-    expect(tracking.getAegisMetadata().impact).toEqual([accepted]);
+    expect(tracking.getAegisMetadata().impact).toEqual([
+      accepted,
+      pending,
+      expect.objectContaining({ type: 'AI-Bot-Rejected', value: 'LOW' }),
+    ]);
   });
 });
 
@@ -465,9 +491,23 @@ describe('impact form pending suggestion', () => {
 
     expect(wrapper.emitted('update:modelValue')).toBeUndefined();
     expect(wrapper.find(pendingSelector).exists()).toBe(false);
-    expect(tracking.getAegisMetadata().impact).toBeUndefined();
-    expect(useFlaw().flaw.value.aegis_meta?.impact).toEqual([]);
+    const expected = [pending, expect.objectContaining({ type: 'AI-Bot-Rejected', value: 'LOW' })];
+    expect(tracking.getAegisMetadata().impact).toEqual(expected);
+    expect(useFlaw().flaw.value.aegis_meta?.impact).toEqual(expected);
     expect(useFlaw().isFlawUpdated.value).toBe(true);
+  });
+
+  it('does not mark the impact field bot-generated when the rejected value is applied manually', async () => {
+    loadFlawWithPendingImpact();
+    const wrapper = mountImpactForm();
+    await openTooltip(wrapper);
+
+    await wrapper.get(rejectSelector).trigger('click');
+    await nextTick();
+    await wrapper.setProps({ modelValue: 'LOW' });
+
+    expect(wrapper.find(pendingSelector).exists()).toBe(false);
+    expect(wrapper.find('i.bi-robot').exists()).toBe(false);
   });
 
   it('hides the indicator once the impact value matches the suggestion', async () => {

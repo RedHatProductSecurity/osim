@@ -45,6 +45,20 @@ describe('aegisMetaFixtures', () => {
     expect(flaw.aegis_meta).toEqual(fixtureFor('aegis-superseded').aegis_meta);
   });
 
+  it('serves the rejected suggestion fixture for aegis-rejected', async () => {
+    const { flaw, response } = await fetchFlaw('aegis-rejected');
+
+    expect(response.status).toBe(200);
+    expect(flaw).toHaveProperty('uuid');
+    expect(flaw.impact).toBe('CRITICAL');
+    expect(flaw.aegis_meta.impact).toHaveLength(2);
+    expect(flaw.aegis_meta.impact[0].type).toBe('AI-Bot-Pending');
+    expect(flaw.aegis_meta.impact[1].type).toBe('AI-Bot-Rejected');
+    expect(flaw.aegis_meta.impact[1].value).toBe('LOW');
+    expect(flaw.aegis_meta.impact[1].timestamp).toBe('2026-11-24T11:00:00.000Z');
+    expect(flaw.aegis_meta).toEqual(fixtureFor('aegis-rejected').aegis_meta);
+  });
+
   it('serves a pending suggestion matching the current impact for aegis-value-match', async () => {
     const { flaw } = await fetchFlaw('aegis-value-match');
 
@@ -97,6 +111,22 @@ describe('aegisMetaFixtures', () => {
     expect(flaw).toHaveProperty('uuid');
     expect(flaw.impact).toBe('LOW');
     expect(flaw.aegis_meta).toEqual(body.aegis_meta);
+  });
+
+  it('echoes the PUT body over the generated flaw so reject decisions survive a save', async () => {
+    const body = { impact: 'CRITICAL', aegis_meta: fixtureFor('aegis-rejected').aegis_meta };
+
+    const { flaw, response } = await fetchFlaw('aegis-rejected', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+
+    expect(response.status).toBe(200);
+    expect(flaw).toHaveProperty('uuid');
+    expect(flaw.impact).toBe('CRITICAL');
+    expect(flaw.aegis_meta).toEqual(body.aegis_meta);
+    expect(flaw.aegis_meta.impact[1].type).toBe('AI-Bot-Rejected');
   });
 
   it.each([

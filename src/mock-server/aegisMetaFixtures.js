@@ -12,6 +12,9 @@
  *                              pending-suggestion indicator is visible
  *   /flaws/aegis-superseded    pending entry followed by an AI-Bot entry —
  *                              the indicator is hidden (accept already happened)
+ *   /flaws/aegis-rejected      pending entry followed by an AI-Bot-Rejected
+ *                              entry — the indicator is hidden (reject
+ *                              already happened)
  *   /flaws/aegis-value-match   pending entry whose value equals the current
  *                              impact — the indicator is hidden (AC4)
  *   /flaws/aegis-malformed     pending entry without a value — the indicator
@@ -40,6 +43,12 @@ const acceptedEntry = {
   timestamp: '2026-11-24T12:00:00.000Z',
 };
 
+const rejectedEntry = {
+  ...pendingEntry,
+  type: 'AI-Bot-Rejected',
+  timestamp: '2026-11-24T11:00:00.000Z',
+};
+
 const malformedEntry = {
   type: 'AI-Bot-Pending',
   timestamp: '2026-11-24T10:00:00.000Z',
@@ -59,6 +68,11 @@ export const aegisMetaFixtures = [
     marker: 'aegis-superseded',
     impact: 'LOW',
     aegis_meta: { impact: [pendingEntry, acceptedEntry] },
+  },
+  {
+    marker: 'aegis-rejected',
+    impact: 'CRITICAL',
+    aegis_meta: { impact: [pendingEntry, rejectedEntry] },
   },
   {
     marker: 'aegis-value-match',
