@@ -520,6 +520,86 @@ describe('useAegisMetadataTracking', () => {
     });
   });
 
+  describe('ai-Bot rejected suggestions', () => {
+    const rejected: AegisChangeEntry = {
+      type: 'AI-Bot-Rejected',
+      timestamp: '2026-11-20T11:00:00Z',
+      value: 'LOW',
+      explanation: 'External references indicate limited exploitability',
+      confidence: 0.87,
+      data_quality: 0.72,
+      tools_used: ['external_references_tool', 'cve_tool'],
+    };
+
+    it('accepts the rejected change type without accepting arbitrary change types', () => {
+      expect(ZodAegisChangeTypeEnum.parse(rejected.type)).toBe('AI-Bot-Rejected');
+      expect(ZodAegisChangeTypeEnum.safeParse('AI-Bot-Rejected-Unprocessed').success).toBe(false);
+    });
+
+    it.each([
+      { field: 'impact', value: 'LOW' },
+      { field: 'components', value: ['openssl', 'libxml2'] },
+    ])('does not classify a rejected $field value as an applied bot suggestion', ({ field, value }) => {
+      const pending = { ...rejected, type: 'AI-Bot-Pending' as const, timestamp: '2026-11-20T10:00:00Z', value };
+      tracking.setAegisMetadata({ [field]: [pending, { ...rejected, value }] });
+
+      expect(tracking.isFieldValueAIBot(field, value)).toBe(false);
+      expect(tracking.getAIBotEntry(field)).toBeUndefined();
+      expect(tracking.getAIBotSkipTooltip(field)).toBe('');
+      expect(tracking.hasAIBotProcessing(tracking.getAegisMetadata())).toBe(false);
+    });
+
+    it('preserves an earlier accepted suggestion when a later rejected entry matches its value', () => {
+      tracking.setAegisMetadata({ impact: [
+        { type: 'AI-Bot', timestamp: '2026-11-20T09:00:00Z', value: 'LOW' },
+        { ...rejected, value: 'LOW' },
+      ] });
+
+      expect(tracking.isFieldValueAIBot('impact', 'LOW')).toBe(true);
+      expect(tracking.getAIBotEntry('impact')?.value).toBe('LOW');
+    });
+
+    it.each([
+      { field: 'impact', value: 'LOW' },
+      { field: 'components', value: ['openssl', 'libxml2'] },
+    ])('keeps an accepted $field suggestion when a repeated pending suggestion is rejected', ({ field, value }) => {
+      const pending = { ...rejected, type: 'AI-Bot-Pending' as const, timestamp: '2026-11-20T10:00:00Z', value };
+      tracking.setAegisMetadata({ [field]: [
+        { type: 'AI-Bot', timestamp: '2026-11-20T09:00:00Z', value },
+        pending,
+        { ...rejected, value },
+      ] });
+
+      expect(tracking.isFieldValueAIBot(field, value)).toBe(true);
+      expect(tracking.getAIBotEntry(field)?.value).toEqual(value);
+    });
+
+    it.each([
+      { field: 'impact', value: 'LOW' },
+      { field: 'components', value: ['openssl', 'libxml2'] },
+    ])('still suppresses bot provenance for an undecided matching pending $field suggestion', ({ field, value }) => {
+      const pending = { ...rejected, type: 'AI-Bot-Pending' as const, timestamp: '2026-11-20T10:00:00Z', value };
+      tracking.setAegisMetadata({ [field]: [
+        { type: 'AI-Bot', timestamp: '2026-11-20T09:00:00Z', value },
+        pending,
+      ] });
+
+      expect(tracking.isFieldValueAIBot(field, value)).toBe(false);
+    });
+
+    it('suppresses bot provenance for a new undecided pending suggestion following an earlier rejection', () => {
+      const pending = { ...rejected, type: 'AI-Bot-Pending' as const, timestamp: '2026-11-20T10:00:00Z' };
+      tracking.setAegisMetadata({ impact: [
+        { type: 'AI-Bot', timestamp: '2026-11-20T09:00:00Z', value: 'LOW' },
+        pending,
+        rejected,
+        { ...pending, timestamp: '2026-11-20T12:00:00Z' },
+      ] });
+
+      expect(tracking.isFieldValueAIBot('impact', 'LOW')).toBe(false);
+    });
+  });
+
   describe('getAIBotTooltip', () => {
     it('should return basic tooltip when no explanation exists', () => {
       tracking.setAegisMetadata({
