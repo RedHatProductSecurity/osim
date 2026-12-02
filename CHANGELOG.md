@@ -13,6 +13,12 @@
 * Show the Provenance column for users with saved affects-table settings (`OSIDB-5421`)
 
 ## [2026.11.2]
+* Show pending Aegis AI-Bot impact suggestions with their value, explanation, and metadata, and let analysts accept or reject them from the Impact field (`OSIDB-5908`)
+* Provide conflict handling solutions for flaw affects operations (`OSIDB-5794`)
+* Show whether each affect was created by a user or by automation in a sortable, filterable Provenance column (`OSIDB-5421`)
+
+## [2026.11.2]
+
 ### Fixed
 * Do not break flaw view when an affect request fails (`OSIDB-5909`)
 
