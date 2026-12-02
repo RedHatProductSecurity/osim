@@ -141,7 +141,7 @@ function handleReject() {
   >
     <i
       ref="suggestionTooltipTrigger"
-      class="bi bi-hourglass-split text-info me-1"
+      class="bi bi-chat-dots text-danger me-1"
       style="cursor: pointer; font-size: 0.9em;"
       title="AI-Bot suggestion pending — click to review"
       aria-label="AI-Bot suggestion pending — click to review"
