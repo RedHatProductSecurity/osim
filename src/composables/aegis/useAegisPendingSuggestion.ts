@@ -6,20 +6,33 @@ import type { AegisChangeEntry } from '@/types/aegisAI';
 
 import { useAegisMetadataTracking } from './useAegisMetadataTracking';
 
+/** Builds the appended entry that supersedes a pending suggestion, carrying its suggestion payload. */
+function decisionEntry(type: 'AI-Bot' | 'AI-Bot-Rejected', entry: AegisChangeEntry): AegisChangeEntry {
+  return {
+    type,
+    timestamp: new Date().toISOString(),
+    value: entry.value,
+    explanation: entry.explanation,
+    confidence: entry.confidence,
+    data_quality: entry.data_quality,
+    tools_used: entry.tools_used,
+  };
+}
+
 /**
  * Accept and reject actions for an AI-Bot suggestion pending in aegis_meta.
- * The decision is recorded as the aegis_meta change itself: accepting appends
- * an 'AI-Bot' entry that supersedes the pending one (keeping the suggestion
- * auditable), rejecting removes the pending entry. Both are mirrored on the
- * flaw copy so the updated-state check flips and the save payload cannot
- * resurrect the pending entry when the tracking store holds no other AI changes.
+ * Each decision appends a superseding entry so the metadata stays an
+ * append-only event log: accepting appends an 'AI-Bot' entry carrying the
+ * applied value, rejecting appends an 'AI-Bot-Rejected' entry carrying the
+ * discarded suggestion. Both are mirrored on the flaw copy so the
+ * updated-state check flips and the save payload records the decision.
  */
 export function useAegisPendingSuggestion(
   fieldName: string,
   valueRef: Ref<null | string | string[] | undefined>,
 ) {
   const { flaw } = useFlaw();
-  const { appendAegisChangeEntry, getPendingAIBotEntry, removePendingAIBotEntry } = useAegisMetadataTracking();
+  const { appendAegisChangeEntry, getPendingAIBotEntry } = useAegisMetadataTracking();
 
   const pendingEntry = computed(() => getPendingAIBotEntry(fieldName, valueRef.value));
 
@@ -35,22 +48,15 @@ export function useAegisPendingSuggestion(
     if (!entry || !hasApplicableValue.value) return;
 
     valueRef.value = entry.value;
-    const acceptedEntry: AegisChangeEntry = {
-      type: 'AI-Bot',
-      timestamp: new Date().toISOString(),
-      value: entry.value,
-      explanation: entry.explanation,
-      confidence: entry.confidence,
-      data_quality: entry.data_quality,
-      tools_used: entry.tools_used,
-    };
-    appendAegisChangeEntry(fieldName, acceptedEntry, flaw.value.aegis_meta);
+    appendAegisChangeEntry(fieldName, decisionEntry('AI-Bot', entry), flaw.value.aegis_meta);
   }
 
-  /** Removes the pending entry; the removal itself is the recorded decision. */
+  /** Records an 'AI-Bot-Rejected' entry superseding the pending suggestion. */
   function reject() {
-    if (!pendingEntry.value) return;
-    removePendingAIBotEntry(fieldName, flaw.value.aegis_meta);
+    const entry = pendingEntry.value;
+    if (!entry) return;
+
+    appendAegisChangeEntry(fieldName, decisionEntry('AI-Bot-Rejected', entry), flaw.value.aegis_meta);
   }
 
   return { accept, hasApplicableValue, pendingEntry, reject };
