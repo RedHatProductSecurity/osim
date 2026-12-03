@@ -26,7 +26,7 @@ export const OsimRuntime = z.object({
   }),
   error: z.string().default(''),
   readOnly: z.boolean().default(false),
-  flags: z.record(z.string(), z.union([z.boolean(), z.string()])).optional(),
+  flags: z.record(z.string(), z.union([z.boolean(), z.string(), z.number()])).optional(),
 });
 export type OsimRuntimeType = z.infer<typeof OsimRuntime>;
 

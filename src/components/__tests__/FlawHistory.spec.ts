@@ -373,4 +373,41 @@ describe('flawHistory', () => {
     expect(badges[0].text()).not.toContain('Partial');
     expect(badges[1].text()).toContain('Partial AI');
   });
+
+  it('shows a button to load a large history', async () => {
+    const subject = mount(FlawHistory, {
+      props: {
+        history: undefined,
+        manualLoad: true,
+      },
+      global: {
+        stubs: { EditableDate: true },
+      },
+    });
+
+    expect(subject.text()).toContain('not loaded automatically');
+    expect(subject.text()).not.toContain('Loading history...');
+    expect(subject.text()).not.toContain('History feature is currently disabled.');
+
+    const loadButton = subject.findAll('button').find(button => button.text() === 'Load history');
+    expect(loadButton).toBeTruthy();
+    await loadButton!.trigger('click');
+    expect(subject.emitted('loadHistory')).toHaveLength(1);
+  });
+
+  it('hides the manual load button when history is disabled', () => {
+    const subject = mount(FlawHistory, {
+      props: {
+        disabled: true,
+        history: undefined,
+        manualLoad: true,
+      },
+      global: {
+        stubs: { EditableDate: true },
+      },
+    });
+
+    expect(subject.text()).toContain('History feature is currently disabled.');
+    expect(subject.findAll('button').some(button => button.text() === 'Load history')).toBe(false);
+  });
 });
