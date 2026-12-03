@@ -43,7 +43,9 @@ const shouldShowImpactNudge = computed(() => {
   return hasBeenTriaged && didImpactChange;
 });
 
-const { getAIBotSkipTooltip, isFieldValueAIBot } = useAegisMetadataTracking();
+const { getAIBotSkipTooltip, getPendingAIBotEntry, isFieldValueAIBot } = useAegisMetadataTracking();
+
+const hasPendingSuggestion = computed(() => !!getPendingAIBotEntry('impact', modelValue.value));
 </script>
 
 <template>
@@ -54,6 +56,7 @@ const { getAIBotSkipTooltip, isFieldValueAIBot } = useAegisMetadataTracking();
     :error="error"
     :withBlank="true"
     :highlighted="isFieldValueAIBot('impact', modelValue)"
+    :warning="hasPendingSuggestion"
   >
     <template #label="{ label }">
       <i

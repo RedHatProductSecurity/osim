@@ -5,10 +5,12 @@ withDefaults(defineProps<{
   error?: (null | string)[] | null | string;
   highlighted?: boolean;
   label?: string;
+  warning?: boolean;
 }>(), {
   error: undefined,
   highlighted: false,
   label: '',
+  warning: false,
 });
 
 const modelValue = defineModel<string[]>({ required: true });
@@ -19,7 +21,10 @@ const modelValue = defineModel<string[]>({ required: true });
     <div class="row">
       <span
         class="form-label col-3"
-        :class="{ 'border-start border-primary border-3 bg-primary bg-opacity-10 ps-2': highlighted }"
+        :class="{
+          'border-start border-primary border-3 bg-primary bg-opacity-10 ps-2': highlighted && !warning,
+          'border-start border-warning border-3 bg-warning bg-opacity-10 ps-2': warning,
+        }"
       >
         <slot name="label">
           {{ label }}

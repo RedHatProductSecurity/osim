@@ -10,6 +10,7 @@ withDefaults(
     modelValue?: null | string;
     options: Record<string, string> | string[];
     optionsHidden?: null | string[];
+    warning?: boolean;
     withBlank?: boolean;
   }>(),
   {
@@ -17,6 +18,7 @@ withDefaults(
     optionsHidden: null,
     disabled: false,
     highlighted: false,
+    warning: false,
   },
 );
 defineEmits<{
@@ -33,7 +35,10 @@ defineOptions({
     <div class="row">
       <span
         class="form-label col-3"
-        :class="{ 'border-start border-primary border-3 bg-primary bg-opacity-10 ps-2': highlighted }"
+        :class="{
+          'border-start border-primary border-3 bg-primary bg-opacity-10 ps-2': highlighted && !warning,
+          'border-start border-warning border-3 bg-warning bg-opacity-10 ps-2': warning,
+        }"
       >
         <slot name="label" :label>
           {{ label }}
