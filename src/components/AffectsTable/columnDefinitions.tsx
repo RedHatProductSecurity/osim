@@ -194,6 +194,17 @@ export default function AffectColumnDefinitions(
         staleWhenChanged: 'ps_update_stream',
       },
     }),
+    columnHelper.accessor('team', {
+      cell: editableCellRenderer,
+      header: 'Team',
+      sortingFn: 'alphanumeric',
+      filterFn: 'includesString',
+      meta: {
+        clearable: false,
+        readonly: true,
+        staleWhenChanged: 'ps_update_stream',
+      },
+    }),
     columnHelper.accessor('ps_component', {
       cell: editableCellRenderer,
       header: 'Component',

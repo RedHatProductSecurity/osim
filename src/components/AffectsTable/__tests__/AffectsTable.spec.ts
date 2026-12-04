@@ -90,6 +90,13 @@ describe('affectsTable', () => {
     expect(wrapper.html()).toMatchSnapshot();
   });
 
+  it('should render the team of an affect', async () => {
+    useFlaw().flaw.value.affects[0].team = 'Test Team';
+    const wrapper = await mountAffectsTable();
+
+    expect(wrapper.find('tbody tr').text()).toContain('Test Team');
+  });
+
   describe('closing Jira trackers', () => {
     beforeEach(() => {
       useSettingsStore().settings.affectsPerPage = SampleFlawFull.affects.length;
@@ -1334,6 +1341,7 @@ describe('affectsTable', () => {
       'labels',
       'ps_update_stream',
       'ps_module',
+      'team',
       'ps_component',
       'purl',
       'subpackage_purls',
