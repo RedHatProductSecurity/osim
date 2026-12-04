@@ -18,6 +18,16 @@ import {
   putAffectCvssScore,
 } from '@/services/AffectService';
 import { fileTrackingFor, findExistingTracker, parseTrackerId, updateExistingTracker } from '@/services/TrackerService';
+import { AFFECT_REBASE_FIELDS, affectConflictLabel } from '@/utils/affectRebase';
+import {
+  type CvssScoreSnapshot,
+  cvssScope,
+  findMatchingCvssScore,
+  hasCvssVector,
+  isCvssWriteConflict,
+  planCvssConflictRetry,
+  replaceMatchingCvssScore,
+} from '@/utils/cvssRebase';
 import { affectRhCvss3, affectUUID, deepCopyFromRaw, jsonEquals, mergeBy } from '@/utils/helpers';
 
 import {
@@ -30,10 +40,14 @@ import {
   isDuplicateAffectFailure,
   useAffectCollision,
 } from './useAffectCollision';
+import {
+  clearAffectCvssConflicts,
+  pendingCvssConflict,
+  recordCvssConflict,
+} from './cvssConflictState';
+import { CvssScoresConflict } from './sessionErrors';
 import { useFlaw } from './useFlaw';
 
-// A score that has not been given a server uuid yet still has to be posted.
-// Copy it onto the saved row so a later merge does not drop it.
 function flawStillLoaded(origin: ZodFlawType) {
   return useFlaw().flaw.value === origin;
 }
@@ -44,14 +58,68 @@ type AffectSession = {
   flaw: ZodFlawType;
 };
 
-function keepUnsavedCvss(local: ZodAffectType, saved: ZodAffectType) {
+function scoreWriteLanded(local: ZodAffectType, saved: ZodAffectType): boolean {
   const localScore = affectRhCvss3(local);
-  if (!localScore?.score || localScore.uuid) return;
-  const persisted = (saved.cvss_scores ?? []).some(score =>
-    score.uuid && score.issuer === localScore.issuer && score.cvss_version === localScore.cvss_version);
-  if (!persisted) {
-    saved.cvss_scores = structuredClone(toRaw(local.cvss_scores));
+  const savedScore = affectRhCvss3(saved);
+  // Cleared vector: landed only when the saved affect no longer carries that score.
+  if (!hasCvssVector(localScore)) {
+    if (localScore?.uuid) {
+      return !savedScore?.uuid
+        || savedScore.uuid !== localScore.uuid
+        || !hasCvssVector(savedScore);
+    }
+    return !hasCvssVector(savedScore);
   }
+  // Draft create landed only when the saved affect carries our score. A different
+  // persisted vector/comment means another writer's row; keep the local draft.
+  if (!localScore.uuid) {
+    const matched = findMatchingCvssScore(saved.cvss_scores, localScore);
+    if (!matched?.uuid) return false;
+    if (hasCvssVector(matched) && matched.vector !== localScore.vector) return false;
+    if (hasCvssVector(matched) && (matched.comment ?? '') !== (localScore.comment ?? '')) return false;
+    return true;
+  }
+  return savedScore?.uuid === localScore.uuid
+    && savedScore.vector === localScore.vector
+    && (savedScore.comment ?? '') === (localScore.comment ?? '');
+}
+
+function scoreWasEdited(local: ZodAffectType, baseline: undefined | ZodAffectType): boolean {
+  const localScore = affectRhCvss3(local);
+  const initialScore = baseline ? affectRhCvss3(baseline) : undefined;
+  // Blanking a persisted vector is an edit (pending DELETE).
+  if (!hasCvssVector(localScore)) return hasCvssVector(initialScore);
+  if (!initialScore) return true;
+  return initialScore.uuid !== localScore.uuid
+    || initialScore.vector !== localScore.vector
+    || (initialScore.comment ?? '') !== (localScore.comment ?? '');
+}
+
+/** Only the fields the analyst changed vs baseline. Avoid restoring stale untouched values. */
+function scoreEditsToPreserve(
+  localScore: ZodAffectCVSSType,
+  baseline: undefined | ZodAffectType,
+): Partial<ZodAffectCVSSType> {
+  const initial = baseline ? affectRhCvss3(baseline) : undefined;
+  if (!initial) return structuredClone(toRaw(localScore));
+  // Always keep issuer/version so a restore can recreate when the server row lacks the score.
+  const edits: Partial<ZodAffectCVSSType> = {
+    cvss_version: localScore.cvss_version,
+    issuer: localScore.issuer,
+  };
+  if (initial.vector !== localScore.vector) {
+    edits.vector = localScore.vector;
+    edits.score = localScore.score;
+  }
+  if ((initial.comment ?? '') !== (localScore.comment ?? '')) {
+    edits.comment = localScore.comment;
+  }
+  if (!localScore.uuid) edits.uuid = localScore.uuid;
+  return edits;
+}
+
+function affectFieldsEdited(local: ZodAffectType, baseline: ZodAffectType): boolean {
+  return AFFECT_REBASE_FIELDS.some(field => !jsonEquals(local[field], baseline[field]));
 }
 
 function useAffects() {
@@ -88,6 +156,7 @@ function useAffects() {
     // yet. Match a PURL row by stream and PURL, and any other row by stream and
     // component. Assigning the saved uuid and ps_module lets mergeBy replace the
     // local affect in place, so a later edit is an update.
+    const preservedEdits = new Map<string, Partial<ZodAffectCVSSType>>();
     for (const affect of savedAffects) {
       const wasNew = currentAffects.value.find(
         currentAffect =>
@@ -97,7 +166,21 @@ function useAffects() {
           && affectIdentityKey(currentAffect) === affectIdentityKey(affect),
       );
       const local = wasNew ?? currentAffects.value.find(current => current.uuid && current.uuid === affect.uuid);
-      if (local) keepUnsavedCvss(local, affect);
+      const localScore = local ? affectRhCvss3(local) : undefined;
+      const baseline = local?.uuid
+        ? initialAffects.value.find(current => current.uuid === local.uuid)
+        : undefined;
+      // Only keep fields the analyst edited. An unchanged local score that differs
+      // from the saved payload must not be treated as a failed write.
+      if (
+        local
+        && localScore
+        && affect.uuid
+        && !scoreWriteLanded(local, affect)
+        && scoreWasEdited(local, baseline)
+      ) {
+        preservedEdits.set(affect.uuid, scoreEditsToPreserve(localScore, baseline));
+      }
 
       if (wasNew?._uuid) {
         wasNew.uuid = affect.uuid;
@@ -119,9 +202,25 @@ function useAffects() {
     }
     for (const affect of currentAffects.value) {
       const score = affectRhCvss3(affect);
-      if (affect.uuid && savedUuids.has(affect.uuid) && score?.score && !score.uuid) {
+      if (affect.uuid && savedUuids.has(affect.uuid) && hasCvssVector(score) && !score.uuid) {
         modifiedAffects.add(affect.uuid);
       }
+    }
+    if (preservedEdits.size) {
+      currentAffects.value = currentAffects.value.map((row) => {
+        const edits = row.uuid ? preservedEdits.get(row.uuid) : undefined;
+        if (!edits || !row.uuid) return row;
+        const current = affectRhCvss3(row);
+        if (!current && !Object.keys(edits).length) return row;
+        modifiedAffects.add(row.uuid);
+        return {
+          ...row,
+          cvss_scores: replaceMatchingCvssScore(
+            row.cvss_scores ?? [],
+            { ...(current ?? {}), ...edits } as ZodAffectCVSSType,
+          ),
+        };
+      });
     }
   }
 
@@ -217,6 +316,7 @@ function useAffects() {
     removedAffects.clear();
     affectIdAliases.value = {};
     pendingAffectConflict.value = null;
+    clearAffectCvssConflicts();
   }
 
   const requestBodyFromAffect = (affect: ZodAffectType) => affectWriteBody(affect);
@@ -246,16 +346,25 @@ function useAffects() {
       const rhCvss3Score = affectRhCvss3(affect);
 
       if (affect.uuid && modifiedAffects.has(affect.uuid)) {
-        const initialCvssScore = affectRhCvss3(initialAffects.value.find(({ uuid }) => affect.uuid === uuid)!);
+        // A just-created row may already have a server uuid before it is in initialAffects.
+        const baseline = initialAffects.value.find(({ uuid }) => affect.uuid === uuid);
+        const initialCvssScore = baseline ? affectRhCvss3(baseline) : undefined;
 
-        if (!rhCvss3Score?.uuid && rhCvss3Score?.score) {
+        // Gate on vector, not score: a nonempty CVSS 3.1 vector can validly score 0.0.
+        if (!rhCvss3Score?.uuid && hasCvssVector(rhCvss3Score)) {
           toCreate[affect.uuid] = rhCvss3Score;
-        } else if (rhCvss3Score?.score && !jsonEquals(initialCvssScore, rhCvss3Score)) {
+        } else if (hasCvssVector(rhCvss3Score) && !jsonEquals(initialCvssScore, rhCvss3Score)) {
           toUpdate[affect.uuid] = rhCvss3Score;
-        } else if (!rhCvss3Score?.score && initialCvssScore?.score) {
-          toDelete[affect.uuid] = initialCvssScore.uuid!;
+        } else if (
+          !hasCvssVector(rhCvss3Score)
+          && hasCvssVector(initialCvssScore)
+          && initialCvssScore.uuid
+        ) {
+          // Only DELETE a score that actually persisted. A failed draft must not
+          // land in the baseline and invent a delete for a score that never existed.
+          toDelete[affect.uuid] = initialCvssScore.uuid;
         }
-      } else if (affect._uuid && newAffects.has(affect._uuid) && rhCvss3Score?.score) {
+      } else if (affect._uuid && newAffects.has(affect._uuid) && hasCvssVector(rhCvss3Score)) {
         // ps_module is empty locally until OSIDB derives it. Match a PURL row by
         // stream and PURL, and any other row by stream and component.
         const matchingUpdatedAffect = updatedAffects.find(updatedAffect =>
@@ -271,78 +380,246 @@ function useAffects() {
     return { toCreate, toUpdate, toDelete };
   }
 
+  function dropCvssScoreFromAffect(affect: undefined | ZodAffectType, deletedScoreUuid: string) {
+    if (affect?.cvss_scores) {
+      affect.cvss_scores = affect.cvss_scores.filter(score => score.uuid !== deletedScoreUuid);
+    }
+  }
+
   function updateCvssScoresInAffects(
     affects: ZodAffectType[],
     cvssScores: ZodAffectCVSSType[],
     deletedScores: Record<string, string>,
   ) {
-    // Merge new/updated CVSS scores
+    const patchRow = (affect: undefined | ZodAffectType, score: ZodAffectCVSSType) => {
+      if (!affect) return;
+      affect.cvss_scores = replaceMatchingCvssScore(affect.cvss_scores ?? [], score);
+    };
+    // Merge new/updated CVSS scores into live rows and the baseline so a sibling
+    // conflict cannot leave a successful create as a draft that POSTs again.
     cvssScores.forEach((score) => {
-      const affect = affects.find(item => item.uuid === score.affect)
-        ?? currentAffects.value.find(item => item.uuid === score.affect);
-      if (affect) {
-        affect.cvss_scores = mergeBy(affect.cvss_scores, [score], 'uuid');
-      }
+      patchRow(
+        affects.find(item => item.uuid === score.affect)
+        ?? currentAffects.value.find(item => item.uuid === score.affect),
+        score,
+      );
+      patchRow(initialAffects.value.find(item => item.uuid === score.affect), score);
     });
 
     // Remove deleted CVSS scores
     for (const affectUuid in deletedScores) {
       const deletedScoreUuid = deletedScores[affectUuid];
-      const affect = affects.find(affect => affect.uuid === affectUuid)
-        || currentAffects.value.find(affect => affect.uuid === affectUuid);
-      if (affect?.cvss_scores) {
-        affect.cvss_scores = affect.cvss_scores.filter(score => score.uuid !== deletedScoreUuid);
-      }
+      dropCvssScoreFromAffect(
+        affects.find(affect => affect.uuid === affectUuid)
+        || currentAffects.value.find(affect => affect.uuid === affectUuid),
+        deletedScoreUuid,
+      );
+      dropCvssScoreFromAffect(
+        initialAffects.value.find(affect => affect.uuid === affectUuid),
+        deletedScoreUuid,
+      );
     }
   }
 
   async function saveCvssScores(updatedAffects: ZodAffectType[], origin: ZodFlawType) {
+    const originAffects = currentAffects.value;
+    const stillHere = () => flawStillLoaded(origin) && currentAffects.value === originAffects;
+    const conflictsBefore = pendingCvssConflict.value?.conflicts.length ?? 0;
     const { toCreate, toDelete, toUpdate } = buildCvssOperations(updatedAffects);
 
     const savedCvssScores: ZodAffectCVSSType[] = [];
     const deletedScores: Record<string, string> = {};
 
-    // Create operations in parallel
+    const quietWrite = { suppressConflictToast: true };
+    const loudWrite = { suppressConflictToast: false };
+    type AffectCvssWrite =
+      | { affectUuid: string; kind: 'deleted'; scoreUuid: string }
+      | { kind: 'pending' }
+      | { kind: 'saved'; score: ZodAffectCVSSType };
+
+    const writeAffectScore = async (
+      affectUuid: string,
+      cvssScore: ZodAffectCVSSType,
+      mode: 'create' | 'delete' | 'update',
+    ): Promise<AffectCvssWrite> => {
+      const send = (
+        nextMode: typeof mode,
+        score: ZodAffectCVSSType,
+        options: { suppressConflictToast?: boolean } = quietWrite,
+      ) => {
+        if (nextMode === 'delete') return deleteAffectCvssScore(affectUuid, score.uuid!, options);
+        if (nextMode === 'update') return putAffectCvssScore(affectUuid, score.uuid!, score, options);
+        return postAffectCvssScore(affectUuid, score, options);
+      };
+      try {
+        if (mode === 'delete') {
+          await send(mode, cvssScore);
+          return { affectUuid, kind: 'deleted', scoreUuid: cvssScore.uuid! };
+        }
+        const score = await send(mode, cvssScore) as ZodAffectCVSSType;
+        return { kind: 'saved', score };
+      } catch (error) {
+        if (!isCvssWriteConflict(error)) throw error;
+        if (!stillHere()) throw new AffectReloadDiscarded();
+        const serverAffect = await getAffect(affectUuid);
+        if (!stillHere()) throw new AffectReloadDiscarded();
+        const loaded = initialAffects.value.find(affect => affect.uuid === affectUuid);
+        const current = currentAffects.value.find(affect => affect.uuid === affectUuid) ?? serverAffect;
+        const serverScore = findMatchingCvssScore(serverAffect.cvss_scores, cvssScore);
+        const scope = cvssScope(cvssScore, affectUuid);
+        const label = `${affectConflictLabel(current)} ${cvssScore.issuer} CVSS${cvssScore.cvss_version}`;
+        const plan = planCvssConflictRetry(
+          findMatchingCvssScore(loaded?.cvss_scores, cvssScore),
+          cvssScore,
+          serverScore,
+          label,
+          scope,
+        );
+        if (plan.kind === 'dialog') {
+          // Record and continue other parallel writes; the end of saveCvssScores throws.
+          recordCvssConflict({
+            affectUuid,
+            formEdits: plan.formEdits,
+            issuer: cvssScore.issuer,
+            local: cvssScore,
+            scope,
+            server: plan.server,
+            version: cvssScore.cvss_version,
+          }, plan.conflicts, origin.uuid);
+          return { kind: 'pending' };
+        }
+        if (plan.kind === 'adoptAbsence') {
+          // Treat as a landed delete so resetSavedAffects cannot restore the score
+          // from a parent response that still lists it.
+          if (stillHere() && cvssScore.uuid) {
+            dropCvssScoreFromAffect(current, cvssScore.uuid);
+            clearAffectCvssBaseline(affectUuid, cvssScore.issuer, cvssScore.cvss_version);
+            return { affectUuid, kind: 'deleted', scoreUuid: cvssScore.uuid };
+          }
+          return { kind: 'pending' };
+        }
+        if (plan.kind === 'fail') throw error;
+        // Retry a copy so a failed terminal write cannot leave server-only fields in the draft.
+        const retryScore = { ...cvssScore, ...plan.merged } as ZodAffectCVSSType;
+        if (plan.remove && plan.merged.uuid) {
+          await send('delete', retryScore, loudWrite);
+          if (stillHere()) Object.assign(cvssScore, retryScore);
+          return { affectUuid, kind: 'deleted', scoreUuid: plan.merged.uuid };
+        }
+        const retryMode = mode === 'create' && retryScore.uuid ? 'update' : mode;
+        const response = await send(retryMode, retryScore, loudWrite) as ZodAffectCVSSType;
+        if (stillHere()) Object.assign(cvssScore, retryScore);
+        return { kind: 'saved', score: response };
+      }
+    };
+
     const createOps = Object.entries(toCreate).map(([affectUuid, cvssScore]) =>
-      postAffectCvssScore(affectUuid, cvssScore),
+      writeAffectScore(affectUuid, cvssScore, 'create'),
     );
 
     const updateOps = Object.entries(toUpdate).map(([affectUuid, cvssScore]) =>
-      putAffectCvssScore(affectUuid, cvssScore.uuid!, cvssScore),
+      writeAffectScore(affectUuid, cvssScore, 'update'),
     );
 
-    const deleteOps = Object.entries(toDelete).map(([affectUuid, scoreUuid]) =>
-      deleteAffectCvssScore(affectUuid, scoreUuid).then(() => ({ affectUuid, scoreUuid })),
-    );
+    // Route DELETE through the same conflict handler as create/update.
+    const deleteOps = Object.entries(toDelete).map(async ([affectUuid, scoreUuid]) => {
+      const local = currentAffects.value.find(affect => affect.uuid === affectUuid);
+      const localScore = local ? affectRhCvss3(local) : undefined;
+      const draft = {
+        ...(localScore ?? { alerts: [], comment: '', cvss_version: 'V3', embargoed: false, issuer: 'RH' }),
+        score: null,
+        uuid: scoreUuid,
+        vector: null,
+      } as ZodAffectCVSSType;
+      return writeAffectScore(affectUuid, draft, 'delete');
+    });
 
     // Execute all operations in parallel
     const createResults = await executeOperationsInParallel(createOps);
     const updateResults = await executeOperationsInParallel(updateOps);
     const deleteResults = await executeOperationsInParallel(deleteOps);
 
-    // Collect successful results
-    savedCvssScores.push(...createResults.successful, ...updateResults.successful);
-    deleteResults.successful.forEach(({ affectUuid, scoreUuid }) => {
-      deletedScores[affectUuid] = scoreUuid;
-    });
+    const collect = (results: AffectCvssWrite[]) => {
+      for (const result of results) {
+        if (result.kind === 'saved') savedCvssScores.push(result.score);
+        if (result.kind === 'deleted') deletedScores[result.affectUuid] = result.scoreUuid;
+      }
+    };
+    collect(createResults.successful);
+    collect(updateResults.successful);
+    collect(deleteResults.successful);
+
+    const failed = [...createResults.failed, ...updateResults.failed, ...deleteResults.failed];
+    if (failed.some(failure => isAffectReloadDiscarded(failure))) {
+      clearAffectCvssConflicts(origin.uuid);
+      throw new AffectReloadDiscarded();
+    }
 
     // The requests finished on the affect that started the save. Skip the local
     // merge when another flaw is now loaded.
-    if (flawStillLoaded(origin)) {
+    if (stillHere()) {
       updateCvssScoresInAffects(updatedAffects, savedCvssScores, deletedScores);
-      showSuccessToast(createResults.successful.length, 'CVSS score', 'created');
-      showSuccessToast(updateResults.successful.length, 'CVSS score', 'updated');
-      showSuccessToast(deleteResults.successful.length, 'CVSS score', 'deleted');
+      // Only throw for conflicts this save recorded, not a pre-existing flaw CVSS dialog.
+      if ((pendingCvssConflict.value?.conflicts.length ?? 0) > conflictsBefore) {
+        throw new CvssScoresConflict();
+      }
+      showSuccessToast(
+        createResults.successful.filter(result => result.kind === 'saved').length,
+        'CVSS score',
+        'created',
+      );
+      showSuccessToast(
+        updateResults.successful.filter(result => result.kind === 'saved').length,
+        'CVSS score',
+        'updated',
+      );
+      showSuccessToast(Object.keys(deletedScores).length, 'CVSS score', 'deleted');
+    } else {
+      // Leave any open flaw-level CVSS dialog alone, and another flaw's affect dialog.
+      clearAffectCvssConflicts(origin.uuid);
     }
 
     return createResults.hasErrors || updateResults.hasErrors || deleteResults.hasErrors;
   }
 
-  // Post CVSS while new rows are still tracked, then adopt the saved identity.
+  // Promote created rows to their server uuid before CVSS runs. A CVSS conflict
+  // must still find the row when the analyst confirms.
+  function adoptSavedAffectIdentities(savedAffects: ZodAffectType[]) {
+    const { acceptAddedAffects } = useFlaw();
+    const adopted: ZodAffectType[] = [];
+    for (const affect of savedAffects) {
+      if (!affect.uuid) continue;
+      const wasNew = currentAffects.value.find(
+        currentAffect =>
+          currentAffect._uuid
+          && newAffects.has(currentAffect._uuid)
+          && !currentAffect.uuid
+          && affectIdentityKey(currentAffect) === affectIdentityKey(affect),
+      );
+      if (!wasNew?._uuid) continue;
+      aliasAffectId(wasNew._uuid, affect.uuid);
+      wasNew.uuid = affect.uuid;
+      wasNew.ps_module = affect.ps_module;
+      newAffects.delete(wasNew._uuid);
+      modifiedAffects.add(affect.uuid);
+      // Baseline needs the parent before CVSS runs. Keep the local CVSS draft on
+      // currentAffects; use the saved row (without forcing it onto the draft).
+      if (!initialAffects.value.some(row => row.uuid === affect.uuid)) {
+        initialAffects.value = [...initialAffects.value, deepCopyFromRaw(affect)];
+        adopted.push(affect);
+      }
+    }
+    if (adopted.length) acceptAddedAffects(adopted);
+  }
+
+  // Post CVSS after new rows have their server identity, then sync the saved payload.
   async function commitSavedAffects(affects: ZodAffectType[], origin: ZodFlawType) {
     if (!flawStillLoaded(origin)) return false;
+    const originAffects = currentAffects.value;
+    adoptSavedAffectIdentities(affects);
     const cvssHasErrors = await saveCvssScores(affects, origin);
-    if (!flawStillLoaded(origin)) return cvssHasErrors;
+    // Skip the reset when another affect list replaced this session mid-save.
+    if (!flawStillLoaded(origin) || currentAffects.value !== originAffects) return cvssHasErrors;
     resetSavedAffects(affects);
     return cvssHasErrors;
   }
@@ -664,6 +941,80 @@ function useAffects() {
     };
   }
 
+  /** Set one affect's CVSS baseline to the conflict's server snapshot. */
+  function acceptAffectCvssBaseline(affectUuid: string, score: CvssScoreSnapshot) {
+    const baseline = initialAffects.value.find(item => item.uuid === affectUuid);
+    if (!baseline) return;
+    const current = findMatchingCvssScore(baseline.cvss_scores, score);
+    baseline.cvss_scores = replaceMatchingCvssScore(
+      baseline.cvss_scores ?? [],
+      { ...(current ?? {}), ...deepCopyFromRaw(score) } as ZodAffectCVSSType,
+    );
+  }
+
+  /** Drop a score from the affect baseline after accepting a server deletion. */
+  function clearAffectCvssBaseline(
+    affectUuid: string,
+    issuer?: null | string,
+    version?: null | string,
+  ) {
+    const baseline = initialAffects.value.find(item => item.uuid === affectUuid);
+    if (!baseline?.cvss_scores) return;
+    baseline.cvss_scores = baseline.cvss_scores.filter(
+      score => !(score.issuer === issuer && score.cvss_version === version),
+    );
+  }
+
+  // Sync only CVSS. Leave parent fields, the affect token, and modifiedAffects
+  // alone so an affect-CVSS-only confirm cannot wipe them or pair a fresh token
+  // with stale parent fields.
+  function syncSavedAffectCvss(savedAffects: ZodAffectType[]) {
+    if (!savedAffects.length) return;
+    const byUuid = new Map(savedAffects.flatMap(affect =>
+      affect.uuid ? [[affect.uuid, affect] as const] : []));
+    const patch = (row: ZodAffectType) => {
+      const saved = row.uuid ? byUuid.get(row.uuid) : undefined;
+      if (!saved) return row;
+      return {
+        ...row,
+        cvss_scores: deepCopyFromRaw(saved.cvss_scores ?? []),
+      };
+    };
+    currentAffects.value = currentAffects.value.map(patch);
+    initialAffects.value = initialAffects.value.map(patch);
+    for (const saved of savedAffects) {
+      if (!saved.uuid) continue;
+      const local = currentAffects.value.find(affect => affect.uuid === saved.uuid);
+      const baseline = initialAffects.value.find(affect => affect.uuid === saved.uuid);
+      if (local && baseline && !affectFieldsEdited(local, baseline)) {
+        modifiedAffects.delete(saved.uuid);
+      }
+    }
+    useFlaw().acceptSavedAffectCvss(savedAffects);
+  }
+
+  async function saveAffectCvss() {
+    const origin = useFlaw().flaw.value;
+    const originAffects = currentAffects.value;
+    const conflictsBefore = pendingCvssConflict.value?.conflicts.length ?? 0;
+    const targets = currentAffects.value.filter(affect => affect.uuid && modifiedAffects.has(affect.uuid));
+    const hasErrors = await saveCvssScores(targets.length ? targets : currentAffects.value, origin);
+    if (!flawStillLoaded(origin) || currentAffects.value !== originAffects) {
+      clearAffectCvssConflicts(origin.uuid);
+      throw new AffectReloadDiscarded();
+    }
+    if (hasErrors || (pendingCvssConflict.value?.conflicts.length ?? 0) > conflictsBefore) {
+      return hasErrors;
+    }
+    const fresh = await Promise.all(targets.map(affect => getAffect(affect.uuid!)));
+    if (!flawStillLoaded(origin) || currentAffects.value !== originAffects) {
+      clearAffectCvssConflicts(origin.uuid);
+      throw new AffectReloadDiscarded();
+    }
+    syncSavedAffectCvss(fresh);
+    return false;
+  }
+
   return {
     state: {
       // Data
@@ -692,11 +1043,14 @@ function useAffects() {
       revertAffect,
 
       // External
+      acceptAffectCvssBaseline,
       applyAffectResolution,
+      clearAffectCvssBaseline,
       fileTracker,
       integrateServerAffects,
       linkExistingTracker,
       saveAffects,
+      saveAffectCvss,
       stageAffectConflicts,
       removeAffects,
     },

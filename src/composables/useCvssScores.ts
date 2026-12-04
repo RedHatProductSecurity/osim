@@ -12,12 +12,30 @@ import {
   formatCvss3Factors,
   useCvss3Calculator,
 } from '@/composables/useCvss3Calculator';
+import {
+  clearCvssConflict,
+  pendingCvssConflict,
+  recordCvssConflict,
+} from '@/composables/cvssConflictState';
+import {
+  AffectReloadDiscarded,
+  CvssScoresConflict,
+  isCvssScoresConflict,
+} from '@/composables/sessionErrors';
 
+import {
+  type CvssScoreSnapshot,
+  cvssScope,
+  findMatchingCvssScore,
+  hasCvssVector,
+  isCvssWriteConflict,
+  planCvssConflictRetry,
+} from '@/utils/cvssRebase';
 import { matcherForAffect } from '@/utils/helpers';
 import { CVSS40 } from '@/utils/cvss40';
 import { CvssVersionDisplayMap, CvssVersions, DEFAULT_CVSS_VERSION, CorrespondingCvssFactors } from '@/constants';
 import { IssuerEnum } from '@/generated-client';
-import { deleteFlawCvssScores, postFlawCvssScores, putFlawCvssScores } from '@/services/FlawService';
+import { deleteFlawCvssScores, getFlaw, postFlawCvssScores, putFlawCvssScores } from '@/services/FlawService';
 import type {
   Dict,
   Nullable,
@@ -185,6 +203,23 @@ export function useCvssScores(cvssEntity?: CvssEntity) {
     rhCvssScores.value = rhCvssByVersion();
   });
 
+  // Confirmation can replace score rows without advancing the parent timestamp.
+  // Rebind only when identity/token changes — not on every keystroke.
+  watch(
+    () => {
+      if (isAffect(entity)) return null;
+      return (flaw.value.cvss_scores ?? [])
+        .map(score => `${score.uuid}:${score.updated_dt}`)
+        .join('|');
+    },
+    (next, prev) => {
+      if (next == null || next === prev) return;
+      rhCvssScores.value = rhCvssByVersion();
+      const v4 = rhCvssScores.value[CvssVersions.V4];
+      parseVectorV4String(v4?.vector ?? null);
+    },
+  );
+
   watch(cvss4Score, (score) => {
     if (cvssVersion.value === CvssVersions.V4) updateScore(score);
   });
@@ -238,35 +273,161 @@ export function useCvssScores(cvssEntity?: CvssEntity) {
     }
   }
 
-  async function saveCvssScores() {
-    const queue = [];
-    for (const cvssData of Object.values(rhFlawCvssScores.value)) {
-      // Update logic, if the CVSS score already exists in OSIDB
-      if (cvssData.created_dt) {
-        // Handle existing CVSS score
-        if (['', null].includes(cvssData.vector) && cvssData.uuid) {
-          queue.push(deleteFlawCvssScores(flaw.value.uuid, cvssData.uuid));
-        } else if (cvssData.vector !== null && cvssData.uuid) {
-          // Update embargoed state from parent flaw
-          cvssData.embargoed = flaw.value.embargoed;
-          queue.push(putFlawCvssScores(flaw.value.uuid, cvssData.uuid, cvssData));
-        }
-        // Handle new CVSS score, since it does not exist in OSIDB yet
-      } else if (cvssData.vector !== null) {
-        const requestBody = {
-          // "score":  is recalculated based on the vector by OSIDB and does not need to be included
-          comment: cvssData.comment,
-          cvss_version: cvssData.cvss_version,
-          issuer: IssuerEnum.Rh,
-          vector: cvssData.vector,
-          embargoed: flaw.value.embargoed,
-        };
-        queue.push(postFlawCvssScores(flaw.value.uuid, requestBody));
-      }
-      // Handle newly created CVSS score
-    }
+  type DeletedFlawCvss = {
+    cvss_version?: null | string;
+    deletedUuid: string;
+    issuer?: null | string;
+  };
 
-    return Promise.all(queue);
+  function isDeletedFlawCvss(value: unknown): value is DeletedFlawCvss {
+    return Boolean(value && typeof value === 'object' && 'deletedUuid' in value);
+  }
+
+  async function writeFlawScore(
+    cvssData: ZodFlawCVSSType,
+    flawId: string,
+    embargoed: boolean,
+    options: { suppressConflictToast?: boolean } = { suppressConflictToast: true },
+  ) {
+    // A silent merge may adopt the server uuid without created_dt. Prefer uuid.
+    if (cvssData.uuid) {
+      if (!hasCvssVector(cvssData)) {
+        await deleteFlawCvssScores(flawId, cvssData.uuid, options);
+        return {
+          cvss_version: cvssData.cvss_version,
+          deletedUuid: cvssData.uuid,
+          issuer: cvssData.issuer,
+        } satisfies DeletedFlawCvss;
+      }
+      cvssData.embargoed = embargoed;
+      return putFlawCvssScores(flawId, cvssData.uuid, cvssData, options);
+    }
+    if (!hasCvssVector(cvssData)) return undefined;
+    return postFlawCvssScores(flawId, {
+      comment: cvssData.comment,
+      cvss_version: cvssData.cvss_version,
+      issuer: IssuerEnum.Rh,
+      vector: cvssData.vector,
+      embargoed,
+    }, options);
+  }
+
+  async function saveOneFlawScore(
+    cvssData: ZodFlawCVSSType,
+    origin: ZodFlawType,
+    baseline: { cvss_scores?: null | readonly CvssScoreSnapshot[] },
+  ) {
+    const stillHere = () => flaw.value === origin;
+    try {
+      return await writeFlawScore(cvssData, origin.uuid, Boolean(origin.embargoed));
+    } catch (error) {
+      if (!isCvssWriteConflict(error)) throw error;
+      if (!stillHere()) throw new AffectReloadDiscarded();
+      const serverFlaw = await getFlaw(origin.uuid, true);
+      if (!stillHere() || serverFlaw.uuid !== origin.uuid) {
+        throw new AffectReloadDiscarded();
+      }
+      const scope = cvssScope(cvssData, 'flaw');
+      const serverScore = findMatchingCvssScore(serverFlaw.cvss_scores, cvssData);
+      const plan = planCvssConflictRetry(
+        findMatchingCvssScore(baseline.cvss_scores, cvssData),
+        cvssData,
+        serverScore,
+        `Flaw ${cvssData.issuer} CVSS${cvssData.cvss_version}`,
+        scope,
+      );
+      if (plan.kind === 'dialog') {
+        recordCvssConflict({
+          formEdits: plan.formEdits,
+          issuer: cvssData.issuer,
+          local: cvssData,
+          scope,
+          server: plan.server,
+          version: cvssData.cvss_version,
+        }, plan.conflicts, origin.uuid);
+        return undefined;
+      }
+      if (plan.kind === 'adoptAbsence') {
+        if (stillHere() && cvssData.uuid) {
+          return {
+            cvss_version: cvssData.cvss_version,
+            deletedUuid: cvssData.uuid,
+            issuer: cvssData.issuer,
+          } satisfies DeletedFlawCvss;
+        }
+        return undefined;
+      }
+      if (plan.kind === 'fail') throw error;
+      if (!stillHere()) throw new AffectReloadDiscarded();
+      // Retry a copy so a failed terminal write cannot leave server-only fields in the draft.
+      const retryScore = { ...cvssData, ...plan.merged } as ZodFlawCVSSType;
+      if (plan.remove && retryScore.uuid) {
+        const deleted = await writeFlawScore(
+          { ...retryScore, vector: null },
+          origin.uuid,
+          Boolean(origin.embargoed),
+          { suppressConflictToast: false },
+        );
+        if (stillHere()) Object.assign(cvssData, retryScore);
+        return deleted;
+      }
+      // Report a conflict from the terminal retry; only the first attempt stays quiet.
+      const response = await writeFlawScore(
+        retryScore,
+        origin.uuid,
+        Boolean(origin.embargoed),
+        { suppressConflictToast: false },
+      );
+      if (stillHere()) Object.assign(cvssData, retryScore);
+      return response;
+    }
+  }
+
+  type FlawCvssWriteResult = DeletedFlawCvss | ZodFlawCVSSType;
+
+  function isPersistedFlawCvss(value: FlawCvssWriteResult): value is ZodFlawCVSSType {
+    return !isDeletedFlawCvss(value) && 'uuid' in value;
+  }
+
+  function adoptCompletedCvssWrites(results: FlawCvssWriteResult[], origin: ZodFlawType) {
+    if (flaw.value !== origin || !results.length) return;
+    const { acceptDeletedCvssScores, acceptSavedCvssScores } = useFlaw();
+    const persisted = results.filter(isPersistedFlawCvss);
+    const deleted = results.filter(isDeletedFlawCvss);
+    if (persisted.length) acceptSavedCvssScores(persisted);
+    if (deleted.length) acceptDeletedCvssScores(deleted.map(score => score.deletedUuid));
+  }
+
+  async function saveCvssScores(): Promise<ZodFlawCVSSType[]> {
+    const origin = flaw.value;
+    const baseline = initialFlaw.value;
+    const conflictsBefore = pendingCvssConflict.value?.conflicts.length ?? 0;
+    const saved: FlawCvssWriteResult[] = [];
+    try {
+      for (const cvssData of Object.values(rhFlawCvssScores.value)) {
+        if (flaw.value !== origin) {
+          clearCvssConflict(origin.uuid);
+          throw new AffectReloadDiscarded();
+        }
+        const response = await saveOneFlawScore(cvssData, origin, baseline);
+        if (response) saved.push(response as FlawCvssWriteResult);
+      }
+      if ((pendingCvssConflict.value?.conflicts.length ?? 0) > conflictsBefore) {
+        // Keep scores that already landed so confirm does not POST/DELETE them again.
+        adoptCompletedCvssWrites(saved, origin);
+        throw new CvssScoresConflict();
+      }
+      // Merge written rows (and deletes) so non-RH scores stay put. The save queue
+      // may still re-apply via afterSuccessQueue after a parent PUT replaces the flaw.
+      adoptCompletedCvssWrites(saved, origin);
+      return saved.filter(isPersistedFlawCvss);
+    } catch (error) {
+      // Conflict path already adopted above. Other failures still need partial adopt.
+      if (!isCvssScoresConflict(error)) {
+        adoptCompletedCvssWrites(saved, origin);
+      }
+      throw error;
+    }
   }
 
   function updateScore(score: null | number) {
