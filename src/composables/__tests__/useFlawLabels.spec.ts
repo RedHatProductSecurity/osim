@@ -126,6 +126,30 @@ describe('useFlawLabels', () => {
     const duplicate = { response: { status: 400, data: { name: ['Label \'new\' already exists.'] } } };
     const existing = { ...baseLabel, uuid: 'label-1', contributor: 'original' };
 
+    it('deletes without sending a queued edit and clears it only after a successful deletion', async () => {
+      const { useFlawLabels } = await useMocks();
+      const model = useFlawLabels([existing]);
+      model.labels.value[existing.name] = { ...existing, contributor: 'mine' };
+      model.updatedLabels.value.add(existing.name);
+      model.deletedLabels.value.add(existing.name);
+      vi.mocked(deleteLabel).mockRejectedValueOnce(new Error('network')).mockResolvedValueOnce(undefined);
+
+      expect(await model.updateLabels()).toEqual({ hasErrors: true });
+      expect(updateLabel).not.toHaveBeenCalled();
+      expect(model.updatedLabels.value.has(existing.name)).toBe(true);
+      model.deletedLabels.value.delete(existing.name); // Undo the deletion: the edit remains queued.
+      expect(await model.updateLabels()).toEqual({ hasErrors: false });
+      expect(updateLabel).toHaveBeenCalledTimes(1);
+
+      model.labels.value[existing.name] = { ...existing, contributor: 'next' };
+      model.updatedLabels.value.add(existing.name);
+      model.deletedLabels.value.add(existing.name);
+      expect(await model.updateLabels()).toEqual({ hasErrors: false });
+      expect(updateLabel).toHaveBeenCalledTimes(1);
+      expect(deleteLabel).toHaveBeenCalledTimes(2);
+      expect(model.updatedLabels.value.has(existing.name)).toBe(false);
+    });
+
     it('retries a disjoint change using the fresh label and preserves server fields', async () => {
       const { useFlawLabels } = await useMocks();
       const model = useFlawLabels([existing]);
@@ -217,6 +241,25 @@ describe('useFlawLabels', () => {
       expect(model.updatedLabels.value.has(existing.name)).toBe(true);
     });
 
+    it('offers a choice when a deleted label was replaced before the stale update returned 404', async () => {
+      const { useFlawLabels } = await useMocks();
+      const model = useFlawLabels([existing]);
+      const mine = { ...existing, contributor: 'mine' };
+      const server = { ...existing, uuid: 'replacement', contributor: 'theirs' };
+      model.labels.value[existing.name] = mine;
+      model.updatedLabels.value.add(existing.name);
+      latest([server]);
+      vi.mocked(updateLabel).mockRejectedValueOnce({ response: { status: 404 } });
+
+      expect(await model.updateLabels()).toEqual({ hasErrors: true });
+      expect(model.labelConflicts.value).toEqual([{
+        name: existing.name, field: 'update', mine, server,
+      }]);
+      latest([server]);
+      expect(await model.resolveLabelConflict({ 'test-label.update': 'server' })).toBe(true);
+      expect(model.labels.value[existing.name]).toEqual(server);
+    });
+
     it('does not treat a 404 with a still-existing label as a deletion', async () => {
       const { useFlawLabels } = await useMocks();
       const model = useFlawLabels([existing]);
@@ -226,7 +269,7 @@ describe('useFlawLabels', () => {
       vi.mocked(updateLabel).mockRejectedValueOnce({ response: { status: 404 } });
 
       expect(await model.updateLabels()).toEqual({ hasErrors: true });
-      expect(model.labelConflicts.value).toEqual([]);
+      expect(model.labelConflicts.value).toEqual([expect.objectContaining({ field: 'update' })]);
       expect(model.updatedLabels.value.has(existing.name)).toBe(true);
     });
 
@@ -294,7 +337,29 @@ describe('useFlawLabels', () => {
       },
     );
 
-    it('replaces a duplicate label when the local creation is chosen', async () => {
+    it('updates a duplicate context label on its existing UUID when the local creation is chosen', async () => {
+      const { useFlawLabels } = await useMocks();
+      const model = useFlawLabels([]);
+      const mine = { ...baseLabel, name: 'new', state: StateEnum.Req, contributor: 'mine' };
+      const server = { ...mine, uuid: 'server-label', state: StateEnum.New, contributor: 'theirs' };
+      model.labels.value.new = mine;
+      model.newLabels.value.add('new');
+      latest([server]);
+      vi.mocked(createLabel).mockRejectedValueOnce(duplicate);
+      await model.updateLabels();
+      latest([server]);
+
+      expect(await model.resolveLabelConflict({ 'new.create': 'mine' })).toBe(true);
+      expect(updateLabel).toHaveBeenCalledWith(sampleFlawRequired.uuid, {
+        ...server, state: StateEnum.Req, contributor: 'mine',
+      });
+      expect(deleteLabel).not.toHaveBeenCalled();
+      expect(createLabel).toHaveBeenCalledTimes(1);
+      expect(model.labels.value.new.uuid).toBe(server.uuid);
+      expect(model.newLabels.value.size).toBe(0);
+    });
+
+    it('keeps the creation conflict pending if updating the existing label fails', async () => {
       const { useFlawLabels } = await useMocks();
       const model = useFlawLabels([]);
       const mine = { ...baseLabel, name: 'new', contributor: 'mine' };
@@ -302,48 +367,49 @@ describe('useFlawLabels', () => {
       model.labels.value.new = mine;
       model.newLabels.value.add('new');
       latest([server]);
-      vi.mocked(createLabel).mockRejectedValueOnce(duplicate).mockResolvedValueOnce(undefined);
+      vi.mocked(createLabel).mockRejectedValueOnce(duplicate);
       await model.updateLabels();
       latest([server]);
+      vi.mocked(updateLabel).mockRejectedValueOnce(new Error('failed'));
 
-      expect(await model.resolveLabelConflict({ 'new.create': 'mine' })).toBe(true);
-      expect(deleteLabel).toHaveBeenCalledWith(sampleFlawRequired.uuid, server);
-      expect(createLabel).toHaveBeenLastCalledWith(sampleFlawRequired.uuid, mine);
-      expect(model.newLabels.value.size).toBe(0);
+      expect(await model.resolveLabelConflict({ 'new.create': 'mine' })).toBe(false);
+      expect(model.newLabels.value.has('new')).toBe(true);
+      expect(model.labelConflicts.value).toHaveLength(1);
+      expect(deleteLabel).not.toHaveBeenCalled();
     });
 
-    it('keeps the creation pending if recreating the label fails after deleting the server label', async () => {
+    it('leaves a different-type duplicate intact rather than updating or deleting it', async () => {
       const { useFlawLabels } = await useMocks();
       const model = useFlawLabels([]);
       const mine = { ...baseLabel, name: 'new' };
+      const server = { name: 'new', uuid: 'alias-label', type: FlawLabelTypeEnum.ALIAS };
+      model.labels.value.new = mine;
+      model.newLabels.value.add('new');
+      latest([server]);
+      vi.mocked(createLabel).mockRejectedValueOnce(duplicate);
+      await model.updateLabels();
+      expect(model.labelConflicts.value).toEqual([]);
+      expect(model.newLabels.value.has('new')).toBe(true);
+      expect(deleteLabel).not.toHaveBeenCalled();
+      expect(updateLabel).not.toHaveBeenCalled();
+    });
+
+    it('keeps the server alias when the local duplicate creation is chosen', async () => {
+      const { useFlawLabels } = await useMocks();
+      const model = useFlawLabels([]);
+      const mine = { name: 'new', type: FlawLabelTypeEnum.ALIAS };
       const server = { ...mine, uuid: 'server-label' };
       model.labels.value.new = mine;
       model.newLabels.value.add('new');
       latest([server]);
-      vi.mocked(createLabel).mockRejectedValueOnce(duplicate).mockRejectedValueOnce(new Error('failed'));
-      await model.updateLabels();
-      latest([server]);
-
-      expect(await model.resolveLabelConflict({ 'new.create': 'mine' })).toBe(false);
-      expect(model.newLabels.value.has('new')).toBe(true);
-      expect(model.labelConflicts.value).toEqual([]);
-      expect(deleteLabel).toHaveBeenCalledWith(sampleFlawRequired.uuid, server);
-    });
-
-    it('keeps the creation pending if replacing the server label fails', async () => {
-      const { useFlawLabels } = await useMocks();
-      const model = useFlawLabels([]);
-      model.labels.value.new = { ...baseLabel, name: 'new' };
-      model.newLabels.value.add('new');
-      const server = { ...baseLabel, name: 'new', uuid: 'server-label' };
-      latest([server]);
       vi.mocked(createLabel).mockRejectedValueOnce(duplicate);
       await model.updateLabels();
       latest([server]);
-      vi.mocked(deleteLabel).mockRejectedValueOnce(new Error('failed'));
 
-      expect(await model.resolveLabelConflict({ 'new.create': 'mine' })).toBe(false);
-      expect(model.newLabels.value.has('new')).toBe(true);
+      expect(await model.resolveLabelConflict({ 'new.create': 'mine' })).toBe(true);
+      expect(model.labels.value.new).toEqual(server);
+      expect(deleteLabel).not.toHaveBeenCalled();
+      expect(updateLabel).not.toHaveBeenCalled();
       expect(createLabel).toHaveBeenCalledTimes(1);
     });
 
@@ -503,9 +569,17 @@ describe('useFlawLabels', () => {
       await model.updateLabels();
       latest([{ ...existing, contributor: 'third' }]);
 
-      expect(await model.resolveLabelConflict({ 'test-label.contributor': 'mine' })).toBe(false);
+      expect(await model.resolveLabelConflict({ 'test-label.contributor': 'mine' })).toBe('changed');
       expect(updateLabel).toHaveBeenCalledTimes(1);
       expect(model.updatedLabels.value.has(existing.name)).toBe(true);
+      expect(model.labelConflicts.value).toMatchObject([{
+        name: existing.name, field: 'contributor', server: 'third',
+      }]);
+      expect(await model.updateLabels()).toEqual({ hasErrors: true });
+      expect(updateLabel).toHaveBeenCalledTimes(1);
+      latest([{ ...existing, contributor: 'third' }]);
+      expect(await model.resolveLabelConflict({ 'test-label.contributor': 'mine' })).toBe(true);
+      expect(updateLabel).toHaveBeenCalledTimes(2);
     });
 
     it('does not retry deleting an already deleted label', async () => {
@@ -559,7 +633,7 @@ describe('useFlawLabels', () => {
       vi.mocked(createLabel).mockRejectedValueOnce(duplicate);
       await model.updateLabels();
       latest([server]);
-      vi.mocked(createLabel).mockImplementationOnce(async () => {
+      vi.mocked(updateLabel).mockImplementationOnce(async () => {
         useFlaw().setFlaw({ ...useFlaw().flaw.value, uuid: 'another-flaw' });
         const other = useFlawLabels([]);
         other.labels.value.new = mine;

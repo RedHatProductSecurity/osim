@@ -54,6 +54,20 @@ const FieldToFeatureName: Record<string, string> = {
   mitigation: 'suggest-mitigation',
 };
 
+function labelValue(value: unknown) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return formatCollisionValue(value);
+  const label = value as Record<string, unknown>;
+  return [
+    ['Name', label.name],
+    ['Type', label.type === 'context_based' ? 'Context-based' : label.type],
+    ['State', label.state],
+    ['Contributor', label.contributor],
+    ['Relevant', label.relevant],
+    ['Reason', label.reason],
+  ].filter(([, field]) => field !== undefined && field !== null)
+    .map(([name, field]) => `${name}: ${formatCollisionValue(field)}`).join('\n');
+}
+
 export function useFlawModel() {
   const {
     acceptSavedAffects,
@@ -154,7 +168,7 @@ export function useFlawModel() {
     state: { currentAffects, pendingAffectConflict, removedAffects, wereAffectsEditedOrAdded },
   } = useAffectsModel();
 
-  const { areLabelsUpdated, updateLabels } = useFlawLabels();
+  const { areLabelsUpdated, cancelLabelConflict, labelConflicts, resolveLabelConflict, updateLabels } = useFlawLabels();
 
   const router = useRouter();
   const { saveDraftFlaw } = useDraftFlawStore();
@@ -285,7 +299,7 @@ export function useFlawModel() {
   }
 
   const showCollisionDialog = computed(() => pendingFlawConflict.value !== null
-    || (pendingAffectConflict.value?.conflicts.length ?? 0) > 0);
+    || (pendingAffectConflict.value?.conflicts.length ?? 0) > 0 || labelConflicts.value.length > 0);
 
   const collisionConflicts = computed(() => [
     ...(pendingFlawConflict.value?.conflicts ?? []).map(conflict => ({
@@ -295,11 +309,18 @@ export function useFlawModel() {
       server: formatCollisionValue(conflict.server),
     })),
     ...groupAffectConflicts(pendingAffectConflict.value?.conflicts ?? []),
+    ...labelConflicts.value.map(conflict => ({
+      id: `${conflict.name}.${conflict.field}`,
+      label: `Label ${conflict.name} (${conflict.field})`,
+      mine: labelValue(conflict.mine),
+      server: labelValue(conflict.server),
+    })),
   ]);
 
   function cancelCollisionDialog() {
     pendingFlawConflict.value = null;
     pendingAffectConflict.value = null;
+    cancelLabelConflict();
   }
 
   function finishConfirmedAffects(deleteFailed: boolean, savedAffects: ZodAffectType[], saveFailed: boolean) {
@@ -315,6 +336,32 @@ export function useFlawModel() {
 
   async function confirmCollisionDialog(choices: Record<string, CollisionChoice>) {
     if (isSaving.value) return;
+    if (labelConflicts.value.length) {
+      isSaving.value = true;
+      try {
+        const result = await resolveLabelConflict(choices);
+        if (result === 'changed') {
+          addToast({
+            title: 'Label changed again',
+            body: 'The label changed again. Review the latest value and choose a resolution again.',
+            css: 'warning',
+          });
+        } else if (result) {
+          const flawUuid = flaw.value.uuid;
+          const updated = await getFlaw(flawUuid, true);
+          if (flaw.value.uuid === flawUuid) setFlaw({
+            ...updated,
+            affects: flaw.value.affects,
+            ...(areLabelsUpdated.value || labelConflicts.value.length ? { labels: flaw.value.labels } : {}),
+          });
+        }
+      } catch (error) {
+        createCatchHandler('Could not refresh Flaw', false)(error);
+      } finally {
+        isSaving.value = false;
+      }
+      return;
+    }
     const pending = pendingFlawConflict.value;
     const affectPending = pendingAffectConflict.value;
     const hasAffectConflict = (affectPending?.conflicts.length ?? 0) > 0;
@@ -441,11 +488,11 @@ export function useFlawModel() {
           if (pendingFlawConflict.value) await stageAffectConflicts();
           throw error;
         }
-        // Apply the new updated_dt with setFlaw after the queue. Writing it here remounts
-        // FlawEditView (keyed on updated_dt) and drops pending label edits before they save.
+        // Keep the local labels reference while edits or conflicts remain; the watcher resets them on replacement.
         afterSuccessQueue.push(() => setFlaw({
           ...response,
           affects: flaw.value.affects,
+          ...(areLabelsUpdated.value || labelConflicts.value.length ? { labels: flaw.value.labels } : {}),
         }));
       },
       );
@@ -514,7 +561,8 @@ export function useFlawModel() {
         // Re-fetch the full flaw so side-effects on the backend (e.g. classification.state
         // changing to DONE when approved/rejected label is added) are reflected immediately.
         const updatedFlaw = await getFlaw(flaw.value.uuid, true);
-        afterSuccessQueue.push(() => setFlaw({
+        // A label conflict is still awaiting a choice; replacing the flaw would reset the label editor.
+        if (!labelConflicts.value.length) afterSuccessQueue.push(() => setFlaw({
           ...updatedFlaw,
           affects: flaw.value.affects,
           // On partial failure, keep the local labels so unsaved/failed edits stay queued for retry

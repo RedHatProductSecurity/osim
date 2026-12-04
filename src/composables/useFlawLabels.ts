@@ -82,6 +82,7 @@ export function useFlawLabels(initialLabels?: MaybeRef<ZodFlawLabelType[]>) {
     }
 
     for (const updatedLabel of updatedLabels.value) {
+      if (deletedLabels.value.has(updatedLabel)) continue;
       operations.push({
         kind: 'update',
         name: updatedLabel,
@@ -100,6 +101,7 @@ export function useFlawLabels(initialLabels?: MaybeRef<ZodFlawLabelType[]>) {
         request: deleteLabel(flawUuid, labels.value[deletedLabel]),
         onSuccess: () => {
           deletedLabels.value.delete(deletedLabel);
+          updatedLabels.value.delete(deletedLabel);
           delete labels.value[deletedLabel];
           delete loadedLabels[deletedLabel];
         },
@@ -157,7 +159,9 @@ export function useFlawLabels(initialLabels?: MaybeRef<ZodFlawLabelType[]>) {
           continue;
         }
         if (!server || !base || server.uuid !== base.uuid) {
-          if (!server || response?.status === 409) conflict('update', mine, server);
+          if (!server || (base && server.uuid !== base.uuid) || response?.status === 409) {
+            conflict('update', mine, server);
+          }
           continue;
         }
         const editable: (keyof ZodFlawLabelType)[] = ['state', 'contributor'];
@@ -201,7 +205,6 @@ export function useFlawLabels(initialLabels?: MaybeRef<ZodFlawLabelType[]>) {
     const pendingState = pendingConflict.value;
     for (const operation of Object.values(pending)) {
       const name = operation.name;
-      let deletedForCreate = false;
       let accepted: undefined | ZodFlawLabelType;
       try {
         const server = (await getFlaw(flawUuid, true)).labels?.find(label => label.name === name);
@@ -209,18 +212,26 @@ export function useFlawLabels(initialLabels?: MaybeRef<ZodFlawLabelType[]>) {
           || pendingConflict.value !== pendingState) return false;
         // A fresh comparison is required: another analyst may have changed the label while the dialog was open.
         if (!jsonEquals(server ?? null, operation.server ?? null)) {
-          // Keep the pending edit; a new attempt must compare against the latest server state.
-          delete pendingConflict.value[name];
-          labelConflicts.value = labelConflicts.value.filter(item => item.name !== name);
+          // Keep the pending edit and dialog; choices made against the old value are no longer valid.
+          pendingConflict.value[name] = { ...operation, server };
+          labelConflicts.value = labelConflicts.value.map((item) => {
+            if (item.name !== name) return item;
+            const wholeLabel = server?.type !== operation.mine.type
+              || item.field === 'create' || item.field === 'delete' || item.field === 'update';
+            return { ...item, server: wholeLabel ? server : server?.[item.field as keyof ZodFlawLabelType] };
+          });
+          return 'changed';
+        }
+        if (server && server.type !== operation.mine.type && operation.kind === 'create') {
+          // A same-name label of a different type cannot be replaced with PUT.
           return false;
         }
         const takeMine = labelConflicts.value.some(item => item.name === name
           && choices[`${item.name}.${item.field}`] === 'mine');
-        if (operation.kind === 'create' && takeMine && server) {
-          await deleteLabel(flawUuid, server);
-          deletedForCreate = true;
-          const result = await createLabel(flawUuid, operation.mine) as { data?: ZodFlawLabelType } | undefined;
-          accepted = result?.data ?? { ...operation.mine, uuid: undefined };
+        if (operation.kind === 'create' && takeMine && server && server.type === FlawLabelTypeEnum.CONTEXT_BASED) {
+          const payload = { ...server, state: operation.mine.state, contributor: operation.mine.contributor };
+          const result = await updateLabel(flawUuid, payload) as { data?: ZodFlawLabelType } | undefined;
+          accepted = result?.data ?? payload;
         }
         if (operation.kind === 'delete' && takeMine && server) await deleteLabel(flawUuid, server);
         if (operation.kind === 'update' && !server && takeMine) {
@@ -261,12 +272,6 @@ export function useFlawLabels(initialLabels?: MaybeRef<ZodFlawLabelType[]>) {
         delete pendingConflict.value[name];
         labelConflicts.value = labelConflicts.value.filter(item => item.name !== name);
       } catch {
-        if (deletedForCreate && flaw.value.uuid === flawUuid && labels.value === pendingLabels
-          && pendingConflict.value === pendingState) {
-          // The old label is gone; a retry must create again, not compare against the old collision.
-          delete pendingConflict.value[name];
-          labelConflicts.value = labelConflicts.value.filter(item => item.name !== name);
-        }
         return false;
       }
     }
