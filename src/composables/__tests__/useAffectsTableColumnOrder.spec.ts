@@ -20,6 +20,7 @@ const PRE_PROVENANCE_ORDER = [
   'labels',
   'ps_update_stream',
   'ps_module',
+  'team',
   'ps_component',
   'purl',
   'subpackage_purls',
