@@ -1,8 +1,10 @@
 import { createTestingPinia } from '@pinia/testing';
 
+import { pendingCvssConflict } from '@/composables/cvssConflictState';
 import { useAffectsModel } from '@/composables/useAffectsModel';
 import { blankFlaw, useFlaw } from '@/composables/useFlaw';
 
+import { IssuerEnum } from '@/generated-client';
 import * as AffectService from '@/services/AffectService';
 import * as TrackerService from '@/services/TrackerService';
 import type { ZodAffectType, ZodTrackerType } from '@/types';
@@ -114,6 +116,7 @@ async function promoteDifferingDuplicate() {
 describe('useAffectsModel', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    pendingCvssConflict.value = null;
     useFlaw().resetFlaw();
     const { actions: { initializeAffects } } = useAffectsModel();
     initializeAffects([]);
@@ -293,6 +296,7 @@ describe('useAffectsModel', () => {
     expect(AffectService.postAffectCvssScore).toHaveBeenCalledWith(
       savedAffect.uuid,
       expect.objectContaining({ score: 7.5 }),
+      { suppressConflictToast: true },
     );
   });
 
@@ -377,6 +381,7 @@ describe('useAffectsModel', () => {
     expect(AffectService.postAffectCvssScore).toHaveBeenCalledWith(
       'saved-uuid',
       expect.objectContaining({ score: 7.5 }),
+      { suppressConflictToast: true },
     );
   });
 
@@ -1209,6 +1214,7 @@ describe('useAffectsModel', () => {
     expect(AffectService.postAffectCvssScore).toHaveBeenCalledWith(
       'saved-uuid',
       expect.objectContaining({ score: 7.5 }),
+      { suppressConflictToast: true },
     );
     expect(newAffects.size).toBe(0);
     expect(currentAffects.value[0].cvss_scores).toEqual([
@@ -1252,6 +1258,7 @@ describe('useAffectsModel', () => {
     expect(AffectService.postAffectCvssScore).toHaveBeenCalledWith(
       'created-uuid',
       expect.objectContaining({ score: 7.5 }),
+      { suppressConflictToast: true },
     );
     expect(currentAffects.value.find(affect => affect.ps_component === 'new-component')).toMatchObject({
       uuid: 'created-uuid',
@@ -1336,5 +1343,344 @@ describe('useAffectsModel', () => {
     expect(pendingAffectConflict.value?.conflicts).toEqual([
       expect.objectContaining({ field: 'deleted', id: `${other.uuid}:deleted` }),
     ]);
+  });
+
+  it('keeps a local affect CVSS score when the update overlaps the server', async () => {
+    const loaded = {
+      alerts: [],
+      comment: '',
+      created_dt: '2026-01-01T00:00:00Z',
+      cvss_version: 'V3',
+      embargoed: false,
+      issuer: IssuerEnum.Rh,
+      score: 5.3,
+      updated_dt: '2026-01-01T00:00:00Z',
+      uuid: 'cvss-uuid',
+      vector: 'CVSS:3.1/BASE',
+    };
+    const affect = savedAffectFromOsidb({ cvss_scores: [loaded], uuid: 'saved-uuid' });
+    const {
+      actions: { initializeAffects, markModified, saveAffects },
+      state: { currentAffects },
+    } = useAffectsModel();
+    initializeAffects([affect]);
+    const local = currentAffects.value[0].cvss_scores![0];
+    local.vector = 'CVSS:3.1/MINE';
+    local.score = 7.5;
+    markModified('saved-uuid');
+    vi.mocked(AffectService.putAffects).mockResolvedValue({
+      data: {
+        failed: [],
+        results: [savedAffectFromOsidb({
+          cvss_scores: [loaded],
+          updated_dt: '2026-02-01T00:00:00Z',
+          uuid: 'saved-uuid',
+        })],
+      },
+    } as any);
+    vi.mocked(AffectService.putAffectCvssScore).mockRejectedValue({ response: { data: {}, status: 409 } });
+    vi.mocked(AffectService.getAffect).mockResolvedValue(savedAffectFromOsidb({
+      cvss_scores: [{ ...loaded, score: 9.1, updated_dt: '2026-03-01T00:00:00Z', vector: 'CVSS:3.1/SERVER' }],
+      uuid: 'saved-uuid',
+    }));
+
+    await expect(saveAffects()).rejects.toThrow('CVSS scores conflict');
+
+    expect(currentAffects.value[0].cvss_scores?.[0].vector).toBe('CVSS:3.1/MINE');
+    expect(pendingCvssConflict.value?.conflicts).toEqual([
+      expect.objectContaining({ id: 'saved-uuid:RH:V3:vector' }),
+    ]);
+  });
+
+  it('keeps an affect CVSS edit when the score write fails', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const loaded = {
+      alerts: [],
+      comment: '',
+      created_dt: '2026-01-01T00:00:00Z',
+      cvss_version: 'V3',
+      embargoed: false,
+      issuer: IssuerEnum.Rh,
+      score: 5.3,
+      updated_dt: '2026-01-01T00:00:00Z',
+      uuid: 'cvss-uuid',
+      vector: 'CVSS:3.1/BASE',
+    };
+    const affect = savedAffectFromOsidb({ cvss_scores: [loaded], uuid: 'saved-uuid' });
+    const {
+      actions: { initializeAffects, markModified, saveAffects },
+      state: { currentAffects, initialAffects, modifiedAffects },
+    } = useAffectsModel();
+    initializeAffects([affect]);
+    const local = currentAffects.value[0].cvss_scores![0];
+    local.vector = 'CVSS:3.1/MINE';
+    local.score = 7.5;
+    markModified('saved-uuid');
+    vi.mocked(AffectService.putAffects).mockResolvedValue({
+      data: {
+        failed: [],
+        results: [savedAffectFromOsidb({
+          cvss_scores: [loaded],
+          updated_dt: '2026-02-01T00:00:00Z',
+          uuid: 'saved-uuid',
+        })],
+      },
+    } as any);
+    vi.mocked(AffectService.putAffectCvssScore).mockRejectedValue({ response: { status: 500 } });
+
+    await expect(saveAffects()).resolves.toMatchObject({ hasErrors: true });
+
+    expect(currentAffects.value[0].cvss_scores?.[0].vector).toBe('CVSS:3.1/MINE');
+    expect(initialAffects.value[0].cvss_scores?.[0].vector).toBe('CVSS:3.1/BASE');
+    expect(modifiedAffects.has('saved-uuid')).toBe(true);
+  });
+
+  it('replaces a new affect CVSS draft with the saved score', async () => {
+    const draft = {
+      alerts: [],
+      comment: '',
+      cvss_version: 'V3',
+      embargoed: false,
+      issuer: IssuerEnum.Rh,
+      score: 7.5,
+      vector: 'CVSS:3.1/MINE',
+    };
+    const affect = savedAffectFromOsidb({ cvss_scores: [draft], uuid: 'saved-uuid' });
+    const {
+      actions: { initializeAffects, markModified, saveAffects },
+      state: { currentAffects },
+    } = useAffectsModel();
+    initializeAffects([affect]);
+    markModified('saved-uuid');
+    vi.mocked(AffectService.putAffects).mockResolvedValue({
+      data: {
+        failed: [],
+        results: [savedAffectFromOsidb({ cvss_scores: [], uuid: 'saved-uuid' })],
+      },
+    } as any);
+    vi.mocked(AffectService.postAffectCvssScore).mockResolvedValue({
+      ...draft,
+      affect: 'saved-uuid',
+      uuid: 'cvss-uuid',
+    } as any);
+
+    await saveAffects();
+
+    const scores = currentAffects.value[0].cvss_scores?.filter(score =>
+      score.issuer === 'RH' && score.cvss_version === 'V3');
+    expect(scores).toEqual([expect.objectContaining({ uuid: 'cvss-uuid', vector: 'CVSS:3.1/MINE' })]);
+  });
+
+  it('drops an affect CVSS reload when the flaw changes', async () => {
+    useFlaw().setFlaw({ ...blankFlaw(), uuid: 'flaw-a', affects: [] });
+    const loaded = {
+      alerts: [],
+      comment: '',
+      created_dt: '2026-01-01T00:00:00Z',
+      cvss_version: 'V3',
+      embargoed: false,
+      issuer: IssuerEnum.Rh,
+      score: 5.3,
+      uuid: 'cvss-uuid',
+      vector: 'CVSS:3.1/BASE',
+    };
+    const affect = savedAffectFromOsidb({ cvss_scores: [loaded], uuid: 'saved-uuid' });
+    const {
+      actions: { initializeAffects, markModified, saveAffects },
+      state: { currentAffects },
+    } = useAffectsModel();
+    initializeAffects([affect]);
+    currentAffects.value[0].cvss_scores![0].vector = 'CVSS:3.1/MINE';
+    markModified('saved-uuid');
+    vi.mocked(AffectService.putAffects).mockResolvedValue({
+      data: { failed: [], results: [savedAffectFromOsidb({ cvss_scores: [loaded], uuid: 'saved-uuid' })] },
+    } as any);
+    vi.mocked(AffectService.putAffectCvssScore).mockImplementationOnce(async () => {
+      useFlaw().setFlaw({ ...blankFlaw(), uuid: 'flaw-b', affects: [] });
+      initializeAffects([]);
+      throw { response: { status: 409, data: {} } };
+    });
+
+    await expect(saveAffects()).rejects.toThrow('Affect reload discarded');
+
+    expect(AffectService.getAffect).not.toHaveBeenCalled();
+    expect(pendingCvssConflict.value).toBeNull();
+    expect(useFlaw().flaw.value.uuid).toBe('flaw-b');
+    expect(currentAffects.value).toEqual([]);
+  });
+
+  it('does not preserve an unedited CVSS score when the saved affect has a newer vector', async () => {
+    const loaded = {
+      alerts: [],
+      comment: '',
+      created_dt: '2026-01-01T00:00:00Z',
+      cvss_version: 'V3',
+      embargoed: false,
+      issuer: IssuerEnum.Rh,
+      score: 5.3,
+      updated_dt: '2026-01-01T00:00:00Z',
+      uuid: 'cvss-uuid',
+      vector: 'CVSS:3.1/BASE',
+    };
+    const serverScore = { ...loaded, score: 9.1, vector: 'CVSS:3.1/SERVER' };
+    const affect = savedAffectFromOsidb({ cvss_scores: [loaded], uuid: 'saved-uuid' });
+    const {
+      actions: { initializeAffects, markModified, saveAffects },
+      state: { currentAffects, modifiedAffects },
+    } = useAffectsModel();
+    initializeAffects([affect]);
+    currentAffects.value[0].impact = 'CRITICAL';
+    markModified('saved-uuid');
+    vi.mocked(AffectService.putAffects).mockResolvedValue({
+      data: {
+        failed: [],
+        results: [savedAffectFromOsidb({
+          cvss_scores: [serverScore],
+          impact: 'CRITICAL',
+          uuid: 'saved-uuid',
+        })],
+      },
+    } as any);
+
+    await expect(saveAffects()).resolves.toMatchObject({ hasErrors: false });
+
+    expect(currentAffects.value[0].cvss_scores?.[0].vector).toBe('CVSS:3.1/SERVER');
+    expect(modifiedAffects.has('saved-uuid')).toBe(false);
+  });
+
+  it('adopts a new affect uuid before a CVSS conflict so confirm can find the row', async () => {
+    useFlaw().setFlaw({ ...blankFlaw(), uuid: 'flaw-uuid', affects: [] });
+    const {
+      actions: { initializeAffects, markNew, saveAffects },
+      state: { currentAffects, initialAffects },
+    } = useAffectsModel();
+    initializeAffects([]);
+    const draft = newLocalAffect({ _uuid: 'local-uuid', ps_component: 'new-component' });
+    currentAffects.value = [draft];
+    markNew(draft._uuid!);
+    vi.mocked(AffectService.postAffects).mockResolvedValue({
+      data: {
+        failed: [],
+        results: [savedAffectFromOsidb({ cvss_scores: [], ps_component: 'new-component', uuid: 'created-uuid' })],
+      },
+    } as any);
+    vi.mocked(AffectService.postAffectCvssScore).mockRejectedValue({ response: { status: 409, data: {} } });
+    vi.mocked(AffectService.getAffect).mockResolvedValue(savedAffectFromOsidb({
+      cvss_scores: [{
+        alerts: [],
+        comment: 'server note',
+        cvss_version: 'V3',
+        embargoed: false,
+        issuer: IssuerEnum.Rh,
+        score: 9.1,
+        updated_dt: '2026-03-01T00:00:00Z',
+        uuid: 'server-cvss',
+        vector: 'CVSS:3.1/SERVER',
+      }],
+      ps_component: 'new-component',
+      uuid: 'created-uuid',
+    }));
+
+    await expect(saveAffects()).rejects.toThrow('CVSS scores conflict');
+
+    expect(currentAffects.value[0].uuid).toBe('created-uuid');
+    expect(pendingCvssConflict.value?.scores[0].affectUuid).toBe('created-uuid');
+    expect(currentAffects.value.find(item => item.uuid === 'created-uuid')).toBeTruthy();
+    expect(initialAffects.value.find(item => item.uuid === 'created-uuid')).toBeTruthy();
+  });
+
+  it('keeps unsaved non-CVSS edits after an affect-CVSS-only save', async () => {
+    const loaded = {
+      alerts: [],
+      comment: '',
+      created_dt: '2026-01-01T00:00:00Z',
+      cvss_version: 'V3',
+      embargoed: false,
+      issuer: IssuerEnum.Rh,
+      score: 5.3,
+      updated_dt: '2026-01-01T00:00:00Z',
+      uuid: 'cvss-uuid',
+      vector: 'CVSS:3.1/BASE',
+    };
+    const affect = savedAffectFromOsidb({
+      cvss_scores: [loaded],
+      impact: 'LOW',
+      uuid: 'saved-uuid',
+    });
+    const {
+      actions: { initializeAffects, markModified, saveAffectCvss },
+      state: { currentAffects, modifiedAffects },
+    } = useAffectsModel();
+    initializeAffects([affect]);
+    currentAffects.value[0].impact = 'CRITICAL';
+    const local = currentAffects.value[0].cvss_scores![0];
+    local.vector = 'CVSS:3.1/MINE';
+    local.score = 7.5;
+    markModified('saved-uuid');
+    vi.mocked(AffectService.putAffectCvssScore).mockResolvedValue({
+      ...loaded,
+      affect: 'saved-uuid',
+      score: 7.5,
+      vector: 'CVSS:3.1/MINE',
+    } as any);
+    vi.mocked(AffectService.getAffect).mockResolvedValue(savedAffectFromOsidb({
+      cvss_scores: [{ ...loaded, score: 7.5, vector: 'CVSS:3.1/MINE' }],
+      impact: 'LOW',
+      updated_dt: '2026-04-01T00:00:00Z',
+      uuid: 'saved-uuid',
+    }));
+
+    await expect(saveAffectCvss()).resolves.toBe(false);
+
+    expect(currentAffects.value[0].impact).toBe('CRITICAL');
+    expect(currentAffects.value[0].cvss_scores?.[0].vector).toBe('CVSS:3.1/MINE');
+    expect(currentAffects.value[0].updated_dt).toBe(affect.updated_dt);
+    expect(modifiedAffects.has('saved-uuid')).toBe(true);
+  });
+
+  it('updates a CVSS score with vector score 0.0 instead of deleting it', async () => {
+    const loaded = {
+      alerts: [],
+      comment: '',
+      created_dt: '2026-01-01T00:00:00Z',
+      cvss_version: 'V3',
+      embargoed: false,
+      issuer: IssuerEnum.Rh,
+      score: 5.3,
+      updated_dt: '2026-01-01T00:00:00Z',
+      uuid: 'cvss-uuid',
+      vector: 'CVSS:3.1/BASE',
+    };
+    const affect = savedAffectFromOsidb({
+      cvss_scores: [loaded],
+      uuid: 'saved-uuid',
+    });
+    const {
+      actions: { initializeAffects, markModified, saveAffects },
+      state: { currentAffects },
+    } = useAffectsModel();
+    initializeAffects([affect]);
+    const local = currentAffects.value[0].cvss_scores![0];
+    local.vector = 'CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:N';
+    local.score = 0;
+    markModified('saved-uuid');
+    vi.mocked(AffectService.putAffects).mockResolvedValue({
+      data: { failed: [], results: [savedAffectFromOsidb({ cvss_scores: [loaded], uuid: 'saved-uuid' })] },
+    } as any);
+    vi.mocked(AffectService.putAffectCvssScore).mockResolvedValue({
+      ...loaded,
+      affect: 'saved-uuid',
+      score: 0,
+      vector: local.vector,
+    } as any);
+
+    await expect(saveAffects()).resolves.toMatchObject({ hasErrors: false });
+
+    expect(AffectService.putAffectCvssScore).toHaveBeenCalledWith(
+      'saved-uuid',
+      'cvss-uuid',
+      expect.objectContaining({ score: 0, vector: local.vector }),
+      expect.anything(),
+    );
   });
 });
