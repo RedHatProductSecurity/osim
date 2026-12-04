@@ -118,6 +118,7 @@ export const ZodAffectSchema = z.object({
   }),
   ps_component: z.string().max(255),
   ps_product: z.string().nullish(),
+  team: z.string().nullable().optional(),
   impact: z.nativeEnum(ImpactEnumWithBlank).nullish(),
   meta_attr: z
     .object({
