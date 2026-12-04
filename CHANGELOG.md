@@ -5,6 +5,7 @@
 * Show pending Aegis AI-Bot impact suggestions with their value, explanation, and metadata, and let analysts accept or reject them from the Impact field (`OSIDB-5908`)
 * Provide conflict handling solutions for flaw affects operations (`OSIDB-5794`)
 * Show whether each affect was created by a user or by automation in a sortable, filterable Provenance column (`OSIDB-5421`)
+* Capture sampled browser OpenTelemetry traces for page loads, SPA navigations, requests, and errors; support OTLP runtime configuration and a same-origin collector proxy
 
 ### Changed
 * Load flaw history automatically only when a flaw has fewer records than `OSIM_FLAG_HISTORY_AUTO_LOAD_LIMIT` (default 200), and show a button to load larger histories (`OSIDB-5919`)
