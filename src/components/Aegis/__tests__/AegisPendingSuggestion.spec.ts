@@ -86,6 +86,30 @@ function loadFlawWithPendingImpact() {
   tracking.setAegisMetadata(flawData.aegis_meta);
 }
 
+const primaryHighlight = ['border-start', 'border-primary', 'border-3', 'bg-primary', 'bg-opacity-10', 'ps-2'];
+const warningHighlight = ['border-start', 'border-warning', 'border-3', 'bg-warning', 'bg-opacity-10', 'ps-2'];
+
+/** Loads a flaw whose impact field carries the given aegis metadata entries. */
+function loadFlawWithImpactEntries(entries: AegisChangeEntry[], impact: 'CRITICAL' | 'LOW' = 'CRITICAL') {
+  const flawData = {
+    ...blankFlaw(),
+    impact,
+    aegis_meta: { impact: entries },
+  };
+  useFlaw().setFlaw(flawData);
+  tracking.setAegisMetadata(flawData.aegis_meta);
+}
+
+function impactLabelClasses(wrapper: VueWrapper<any>) {
+  return wrapper.get('span.form-label').classes();
+}
+
+function expectNoHighlight(classes: string[]) {
+  expect(classes).not.toContain('border-start');
+  expect(classes).not.toContain('bg-primary');
+  expect(classes).not.toContain('bg-warning');
+}
+
 async function openTooltip(wrapper: VueWrapper<any>) {
   await wrapper.get<HTMLElement>(pendingSelector).trigger('click');
   // onClickOutside latches on the opening click and resets via a setTimeout(0)
@@ -135,12 +159,18 @@ describe('pending suggestion indicator', () => {
     ['a pending suggestion superseded by a later change', {
       impact: [pending, { type: 'AI', timestamp: '2026-11-20T11:00:00Z', value: 'LOW' }],
     }],
+    ['a pending suggestion already rejected', {
+      impact: [pending, { type: 'AI-Bot-Rejected', timestamp: '2026-11-20T11:00:00Z', value: 'LOW' }],
+    }],
     ['a trailing AI entry', { impact: [{ type: 'AI', timestamp: '2026-11-20T11:00:00Z', value: 'LOW' }] }],
     ['a trailing Partial AI entry', {
       impact: [{ type: 'Partial AI', timestamp: '2026-11-20T11:00:00Z', value: 'LOW' }],
     }],
     ['a trailing AI-Bot entry', { impact: [{ type: 'AI-Bot', timestamp: '2026-11-20T11:00:00Z', value: 'LOW' }] }],
     ['a trailing AI-Bot-Skipped entry', { impact: [{ type: 'AI-Bot-Skipped', timestamp: '2026-11-20T11:00:00Z' }] }],
+    ['a trailing AI-Bot-Rejected entry', {
+      impact: [{ type: 'AI-Bot-Rejected', timestamp: '2026-11-20T11:00:00Z', value: 'LOW' }],
+    }],
   ])('hides the indicator for %s', (_label, metadata) => {
     tracking.setAegisMetadata(metadata ?? {});
     const wrapper = mountSuggestion();
@@ -338,7 +368,8 @@ describe('valueless pending suggestions', () => {
   });
 
   it('still rejects a valueless pending suggestion', async () => {
-    tracking.setAegisMetadata({ impact: [{ ...structuredClone(pending), value: undefined }] });
+    const valueless = { ...structuredClone(pending), value: undefined };
+    tracking.setAegisMetadata({ impact: [valueless] });
     const wrapper = mountSuggestion();
     await openTooltip(wrapper);
 
@@ -349,14 +380,16 @@ describe('valueless pending suggestions', () => {
     expect(wrapper.emitted('update:modelValue')).toBeUndefined();
     expect(wrapper.find(tooltipSelector).exists()).toBe(false);
     expect(wrapper.find(pendingSelector).exists()).toBe(false);
-    expect(tracking.getAegisMetadata().impact).toBeUndefined();
-    expect(tracking.hasAegisChanges()).toBe(false);
+    expect(tracking.getAegisMetadata().impact).toEqual([
+      valueless,
+      expect.objectContaining({ type: 'AI-Bot-Rejected' }),
+    ]);
+    expect(tracking.hasAegisChanges()).toBe(true);
   });
 
   it('still rejects a pending suggestion with an empty list value', async () => {
-    tracking.setAegisMetadata({
-      components: [{ ...structuredClone(pending), value: [] }],
-    });
+    const emptyListPending = { ...structuredClone(pending), value: [] };
+    tracking.setAegisMetadata({ components: [emptyListPending] });
     const wrapper = mountSuggestion({ fieldName: 'components', modelValue: null });
     await openTooltip(wrapper);
 
@@ -367,8 +400,11 @@ describe('valueless pending suggestions', () => {
     expect(wrapper.emitted('update:modelValue')).toBeUndefined();
     expect(wrapper.find(tooltipSelector).exists()).toBe(false);
     expect(wrapper.find(pendingSelector).exists()).toBe(false);
-    expect(tracking.getAegisMetadata().components).toBeUndefined();
-    expect(tracking.hasAegisChanges()).toBe(false);
+    expect(tracking.getAegisMetadata().components).toEqual([
+      emptyListPending,
+      expect.objectContaining({ type: 'AI-Bot-Rejected', value: [] }),
+    ]);
+    expect(tracking.hasAegisChanges()).toBe(true);
   });
 });
 
@@ -400,7 +436,7 @@ describe('accepting the pending suggestion', () => {
 });
 
 describe('rejecting the pending suggestion', () => {
-  it('removes the pending entry without changing the field value', async () => {
+  it('records an AI-Bot-Rejected entry without changing the field value', async () => {
     tracking.setAegisMetadata({ impact: [structuredClone(pending)] });
     const wrapper = mountSuggestion();
     await openTooltip(wrapper);
@@ -412,8 +448,18 @@ describe('rejecting the pending suggestion', () => {
     expect(wrapper.emitted('update:modelValue')).toBeUndefined();
     expect(wrapper.find(tooltipSelector).exists()).toBe(false);
     expect(wrapper.find(pendingSelector).exists()).toBe(false);
-    expect(tracking.getAegisMetadata().impact).toBeUndefined();
-    expect(tracking.hasAegisChanges()).toBe(false);
+    expect(tracking.getAegisMetadata().impact).toEqual([
+      pending,
+      expect.objectContaining({
+        type: 'AI-Bot-Rejected',
+        value: 'LOW',
+        explanation: pending.explanation,
+        confidence: pending.confidence,
+        data_quality: pending.data_quality,
+        tools_used: pending.tools_used,
+      }),
+    ]);
+    expect(tracking.hasAegisChanges()).toBe(true);
   });
 
   it('keeps earlier field history when rejecting', async () => {
@@ -428,7 +474,11 @@ describe('rejecting the pending suggestion', () => {
 
     await wrapper.get(rejectSelector).trigger('click');
 
-    expect(tracking.getAegisMetadata().impact).toEqual([accepted]);
+    expect(tracking.getAegisMetadata().impact).toEqual([
+      accepted,
+      pending,
+      expect.objectContaining({ type: 'AI-Bot-Rejected', value: 'LOW' }),
+    ]);
   });
 });
 
@@ -465,9 +515,23 @@ describe('impact form pending suggestion', () => {
 
     expect(wrapper.emitted('update:modelValue')).toBeUndefined();
     expect(wrapper.find(pendingSelector).exists()).toBe(false);
-    expect(tracking.getAegisMetadata().impact).toBeUndefined();
-    expect(useFlaw().flaw.value.aegis_meta?.impact).toEqual([]);
+    const expected = [pending, expect.objectContaining({ type: 'AI-Bot-Rejected', value: 'LOW' })];
+    expect(tracking.getAegisMetadata().impact).toEqual(expected);
+    expect(useFlaw().flaw.value.aegis_meta?.impact).toEqual(expected);
     expect(useFlaw().isFlawUpdated.value).toBe(true);
+  });
+
+  it('does not mark the impact field bot-generated when the rejected value is applied manually', async () => {
+    loadFlawWithPendingImpact();
+    const wrapper = mountImpactForm();
+    await openTooltip(wrapper);
+
+    await wrapper.get(rejectSelector).trigger('click');
+    await nextTick();
+    await wrapper.setProps({ modelValue: 'LOW' });
+
+    expect(wrapper.find(pendingSelector).exists()).toBe(false);
+    expect(wrapper.find('i.bi-robot').exists()).toBe(false);
   });
 
   it('hides the indicator once the impact value matches the suggestion', async () => {
@@ -476,6 +540,107 @@ describe('impact form pending suggestion', () => {
     expect(wrapper.find(pendingSelector).exists()).toBe(true);
 
     await wrapper.setProps({ modelValue: 'LOW' });
+    expect(wrapper.find(pendingSelector).exists()).toBe(false);
+  });
+});
+
+describe('impact field warning highlight', () => {
+  it('codes the impact label with the warning highlight while a suggestion is pending', () => {
+    loadFlawWithPendingImpact();
+    const wrapper = mountImpactForm();
+
+    const classes = impactLabelClasses(wrapper);
+    expect(classes).toEqual(expect.arrayContaining(warningHighlight));
+    expect(classes).not.toContain('border-primary');
+    expect(classes).not.toContain('bg-primary');
+    expect(wrapper.find(pendingSelector).exists()).toBe(true);
+  });
+
+  it('replaces the warning highlight with the bot-applied highlight after accepting the suggestion', async () => {
+    loadFlawWithPendingImpact();
+    const wrapper = mountImpactForm();
+    await openTooltip(wrapper);
+
+    await wrapper.get(acceptSelector).trigger('click');
+    await nextTick();
+
+    const classes = impactLabelClasses(wrapper);
+    expect(classes).toEqual(expect.arrayContaining(primaryHighlight));
+    expect(classes).not.toContain('border-warning');
+    expect(classes).not.toContain('bg-warning');
+    expect(wrapper.find(pendingSelector).exists()).toBe(false);
+  });
+
+  it('removes the warning highlight after rejecting the suggestion without bot-applied coding', async () => {
+    loadFlawWithPendingImpact();
+    const wrapper = mountImpactForm();
+    await openTooltip(wrapper);
+
+    await wrapper.get(rejectSelector).trigger('click');
+    await nextTick();
+
+    expectNoHighlight(impactLabelClasses(wrapper));
+    expect(wrapper.find(pendingSelector).exists()).toBe(false);
+  });
+
+  it('removes the warning highlight once the impact value equals the suggested value', async () => {
+    loadFlawWithPendingImpact();
+    const wrapper = mountImpactForm('CRITICAL');
+    expect(impactLabelClasses(wrapper)).toEqual(expect.arrayContaining(warningHighlight));
+
+    await wrapper.setProps({ modelValue: 'LOW' });
+
+    expectNoHighlight(impactLabelClasses(wrapper));
+  });
+
+  it('leaves the label unstyled for a pending suggestion superseded by a later entry', () => {
+    tracking.setAegisMetadata({
+      impact: [pending, { type: 'AI', timestamp: '2026-11-20T11:00:00Z', value: 'LOW' }],
+    });
+    const wrapper = mountImpactForm();
+
+    expectNoHighlight(impactLabelClasses(wrapper));
+    expect(wrapper.find(pendingSelector).exists()).toBe(false);
+  });
+
+  it('leaves the label unstyled for a pending suggestion on another field', () => {
+    tracking.setAegisMetadata({ components: [structuredClone(pending)] });
+    const wrapper = mountImpactForm();
+
+    expectNoHighlight(impactLabelClasses(wrapper));
+    expect(wrapper.find(pendingSelector).exists()).toBe(false);
+  });
+
+  it('leaves the label unstyled without aegis metadata', () => {
+    const wrapper = mountImpactForm();
+
+    expectNoHighlight(impactLabelClasses(wrapper));
+    expect(wrapper.find(pendingSelector).exists()).toBe(false);
+  });
+
+  it('prefers the warning highlight over the bot-applied highlight when both apply', () => {
+    loadFlawWithImpactEntries([
+      { type: 'AI-Bot', timestamp: '2026-11-19T09:00:00Z', value: 'CRITICAL' },
+      structuredClone(pending),
+    ]);
+    const wrapper = mountImpactForm('CRITICAL');
+
+    // The provenance icon confirms the field qualifies for the bot-applied highlight.
+    expect(wrapper.find('i.bi-robot').exists()).toBe(true);
+    const classes = impactLabelClasses(wrapper);
+    expect(classes).toEqual(expect.arrayContaining(warningHighlight));
+    expect(classes).not.toContain('border-primary');
+    expect(classes).not.toContain('bg-primary');
+  });
+
+  it('keeps the bot-applied highlight without a pending suggestion', () => {
+    loadFlawWithImpactEntries([{ type: 'AI-Bot', timestamp: '2026-11-19T09:00:00Z', value: 'CRITICAL' }]);
+    const wrapper = mountImpactForm('CRITICAL');
+
+    const classes = impactLabelClasses(wrapper);
+    expect(classes).toEqual(expect.arrayContaining(primaryHighlight));
+    expect(classes).not.toContain('border-warning');
+    expect(classes).not.toContain('bg-warning');
     expect(wrapper.find(pendingSelector).exists()).toBe(false);
   });
 });

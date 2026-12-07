@@ -55,8 +55,9 @@ afterEach(() => {
 });
 
 describe('useAegisPendingSuggestion pending detection', () => {
-  it('accepts the AI-Bot-Pending change type without accepting arbitrary change types', () => {
+  it('accepts the AI-Bot decision change types without accepting arbitrary change types', () => {
     expect(ZodAegisChangeTypeEnum.parse(pending.type)).toBe('AI-Bot-Pending');
+    expect(ZodAegisChangeTypeEnum.parse('AI-Bot-Rejected')).toBe('AI-Bot-Rejected');
     expect(ZodAegisChangeTypeEnum.safeParse('AI-Bot-Pending-Unprocessed').success).toBe(false);
   });
 
@@ -75,7 +76,7 @@ describe('useAegisPendingSuggestion pending detection', () => {
     expect(pendingEntry.value).toBeNull();
   });
 
-  it.each(['AI', 'Partial AI', 'AI-Bot', 'AI-Bot-Skipped'] as const)(
+  it.each(['AI', 'Partial AI', 'AI-Bot', 'AI-Bot-Skipped', 'AI-Bot-Rejected'] as const)(
     'treats a trailing %s entry as processed',
     (type) => {
       tracking.setAegisMetadata({
@@ -262,15 +263,30 @@ describe('useAegisPendingSuggestion accept', () => {
 });
 
 describe('useAegisPendingSuggestion reject', () => {
-  it('removes the pending entry and deletes the field key when nothing else is tracked', () => {
+  it('appends an AI-Bot-Rejected entry carrying the discarded suggestion', () => {
     tracking.setAegisMetadata({ impact: [structuredClone(pending)] });
     const { pendingEntry, reject, valueRef } = usePendingField('impact', 'CRITICAL');
+    const before = new Date().toISOString();
     reject();
+    const after = new Date().toISOString();
 
     expect(pendingEntry.value).toBeNull();
     expect(valueRef.value).toBe('CRITICAL');
-    expect(tracking.getAegisMetadata().impact).toBeUndefined();
-    expect(tracking.hasAegisChanges()).toBe(false);
+
+    const entries = tracking.getAegisMetadata().impact;
+    expect(entries).toHaveLength(2);
+    expect(entries[0]).toEqual(pending);
+    expect(entries[1]).toMatchObject({
+      type: 'AI-Bot-Rejected',
+      value: 'LOW',
+      explanation: pending.explanation,
+      confidence: pending.confidence,
+      data_quality: pending.data_quality,
+      tools_used: pending.tools_used,
+    });
+    expect(new Date(entries[1].timestamp).getTime()).toBeGreaterThanOrEqual(new Date(before).getTime());
+    expect(new Date(entries[1].timestamp).getTime()).toBeLessThanOrEqual(new Date(after).getTime());
+    expect(tracking.hasAegisChanges()).toBe(true);
   });
 
   it('preserves earlier field history when rejecting', () => {
@@ -283,7 +299,11 @@ describe('useAegisPendingSuggestion reject', () => {
     const { reject } = usePendingField('impact', 'CRITICAL');
     reject();
 
-    expect(tracking.getAegisMetadata().impact).toEqual([accepted]);
+    expect(tracking.getAegisMetadata().impact).toEqual([
+      accepted,
+      pending,
+      expect.objectContaining({ type: 'AI-Bot-Rejected', value: 'LOW' }),
+    ]);
   });
 
   it('leaves other fields and non-pending trailing entries untouched', () => {
@@ -298,36 +318,93 @@ describe('useAegisPendingSuggestion reject', () => {
     expect(tracking.getAegisMetadata().title).toEqual([pending]);
   });
 
-  it('does nothing without a pending suggestion', () => {
-    tracking.setAegisMetadata({
-      impact: [{ type: 'AI', timestamp: '2026-11-19T09:00:00Z', value: 'LOW' }],
-    });
-    const { reject } = usePendingField('impact', 'CRITICAL');
+  it.each(['AI', 'Partial AI', 'AI-Bot', 'AI-Bot-Skipped', 'AI-Bot-Rejected'] as const)(
+    'does nothing when the trailing entry is an already-decided %s entry',
+    (type) => {
+      tracking.setAegisMetadata({
+        impact: [
+          structuredClone(pending),
+          { type, timestamp: '2026-11-20T11:00:00Z', value: 'LOW' },
+        ],
+      });
+      const { pendingEntry, reject, valueRef } = usePendingField('impact', 'CRITICAL');
+      reject();
+
+      expect(valueRef.value).toBe('CRITICAL');
+      expect(pendingEntry.value).toBeNull();
+      expect(tracking.getAegisMetadata().impact).toHaveLength(2);
+    },
+  );
+
+  it.each<[string, AegisChangeEntry]>([
+    ['a missing value', { ...structuredClone(pending), value: undefined }],
+    ['a null value', { ...structuredClone(pending), value: null } as unknown as AegisChangeEntry],
+  ])('still records the rejection of a pending suggestion with %s', (_label, entry) => {
+    tracking.setAegisMetadata({ impact: [structuredClone(entry)] });
+    const { pendingEntry, reject, valueRef } = usePendingField('impact', 'CRITICAL');
     reject();
 
-    expect(tracking.getAegisMetadata().impact).toHaveLength(1);
+    expect(pendingEntry.value).toBeNull();
+    expect(valueRef.value).toBe('CRITICAL');
+    expect(tracking.getAegisMetadata().impact).toEqual([
+      entry,
+      expect.objectContaining({ type: 'AI-Bot-Rejected' }),
+    ]);
   });
 
-  it('still removes an empty-list pending suggestion', () => {
-    tracking.setAegisMetadata({ components: [{ ...structuredClone(pending), value: [] }] });
+  it('still records the rejection of a pending suggestion with an empty list value', () => {
+    const emptyListPending = { ...structuredClone(pending), value: [] };
+    tracking.setAegisMetadata({ components: [emptyListPending] });
     const { pendingEntry, reject, valueRef } = usePendingField('components', ['openssl']);
     reject();
 
     expect(pendingEntry.value).toBeNull();
     expect(valueRef.value).toEqual(['openssl']);
-    expect(tracking.getAegisMetadata().components).toBeUndefined();
-    expect(tracking.hasAegisChanges()).toBe(false);
+    expect(tracking.getAegisMetadata().components).toEqual([
+      emptyListPending,
+      expect.objectContaining({ type: 'AI-Bot-Rejected', value: [] }),
+    ]);
   });
 
-  it('removes the pending entry from the loaded flaw aegis_meta so the decision is saved', () => {
+  it('does not flag the rejected value as bot-generated when the user later applies it manually', () => {
+    tracking.setAegisMetadata({ impact: [structuredClone(pending)] });
+    const { reject, valueRef } = usePendingField('impact', 'CRITICAL');
+    reject();
+
+    valueRef.value = 'LOW';
+    expect(tracking.isFieldValueAIBot('impact', 'LOW')).toBe(false);
+    expect(tracking.getAIBotEntry('impact')).toBeUndefined();
+  });
+
+  it('flags the field bot-generated again when a repeated suggestion is rejected and its value re-applied', () => {
+    // Server log after an accepted LOW suggestion and a new pending LOW
+    // suggestion that arrived while the field value differed.
+    const accepted: AegisChangeEntry = {
+      type: 'AI-Bot',
+      timestamp: '2026-11-19T09:00:00Z',
+      value: 'LOW',
+    };
+    loadFlawWithMetadata({ impact: [accepted, structuredClone(pending)] });
+    const { reject, valueRef } = usePendingField('impact', 'CRITICAL');
+    reject();
+    expect(valueRef.value).toBe('CRITICAL');
+
+    valueRef.value = 'LOW';
+    expect(tracking.isFieldValueAIBot('impact', 'LOW')).toBe(true);
+    expect(tracking.getAIBotEntry('impact')).toEqual(accepted);
+  });
+
+  it('mirrors the appended rejection entry on the loaded flaw aegis_meta so the decision is saved', () => {
     loadFlawWithMetadata({ impact: [structuredClone(pending)] });
     const { reject, valueRef } = usePendingField('impact', 'CRITICAL');
     reject();
 
     expect(valueRef.value).toBe('CRITICAL');
-    expect(tracking.getAegisMetadata().impact).toBeUndefined();
-    expect(useFlaw().flaw.value.aegis_meta?.impact).toEqual([]);
+    const expected = [pending, expect.objectContaining({ type: 'AI-Bot-Rejected', value: 'LOW' })];
+    expect(tracking.getAegisMetadata().impact).toEqual(expected);
+    expect(useFlaw().flaw.value.aegis_meta?.impact).toEqual(expected);
     expect(useFlaw().isFlawUpdated.value).toBe(true);
+    expect(tracking.hasAegisChanges()).toBe(true);
   });
 
   it('keeps earlier entries on the loaded flaw when rejecting', () => {
@@ -340,8 +417,32 @@ describe('useAegisPendingSuggestion reject', () => {
     const { reject } = usePendingField('impact', 'CRITICAL');
     reject();
 
-    expect(tracking.getAegisMetadata().impact).toEqual([accepted]);
-    expect(useFlaw().flaw.value.aegis_meta?.impact).toEqual([accepted]);
+    const expected = [
+      accepted,
+      pending,
+      expect.objectContaining({ type: 'AI-Bot-Rejected', value: 'LOW' }),
+    ];
+    expect(tracking.getAegisMetadata().impact).toEqual(expected);
+    expect(useFlaw().flaw.value.aegis_meta?.impact).toEqual(expected);
+    expect(useFlaw().isFlawUpdated.value).toBe(true);
+  });
+
+  it('records the rejected decision once even when the flaw metadata is decoupled from the tracking store', () => {
+    // After a post-save resync the flaw owns a clone of the server metadata.
+    const flawData = {
+      ...blankFlaw(),
+      impact: 'CRITICAL' as const,
+      aegis_meta: { impact: [structuredClone(pending)] },
+    };
+    useFlaw().setFlaw(flawData);
+    tracking.setAegisMetadata(structuredClone(flawData.aegis_meta));
+
+    const { reject } = usePendingField('impact', 'CRITICAL');
+    reject();
+
+    const expected = [pending, expect.objectContaining({ type: 'AI-Bot-Rejected', value: 'LOW' })];
+    expect(tracking.getAegisMetadata().impact).toEqual(expected);
+    expect(useFlaw().flaw.value.aegis_meta?.impact).toEqual(expected);
     expect(useFlaw().isFlawUpdated.value).toBe(true);
   });
 });
