@@ -4,7 +4,7 @@ import { computed, ref } from 'vue';
 import { flushPromises } from '@vue/test-utils';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
-import { useFetchFlaw } from '@/composables/useFetchFlaw';
+import { FLAW_HISTORY_AUTO_LOAD_LIMIT, useFetchFlaw } from '@/composables/useFetchFlaw';
 import { blankFlaw, useFlaw } from '@/composables/useFlaw';
 import { useAegisSuggestDescription } from '@/composables/aegis/useAegisSuggestDescription';
 import { useAegisMetadataTracking } from '@/composables/aegis/useAegisMetadataTracking';
@@ -13,7 +13,7 @@ import type { AegisSuggestionContextRefs } from '@/composables/aegis/useAegisSug
 import { withSetup } from '@/__tests__/helpers';
 import { getFlaw } from '@/services/FlawService';
 import { getAffects } from '@/services/AffectService';
-import { getFlawAuditHistory } from '@/services/AuditService';
+import { getFlawAuditHistory, getFlawAuditHistoryCount } from '@/services/AuditService';
 import { osimRuntime } from '@/stores/osimRuntime';
 import type { ZodAffectType, ZodFlawType } from '@/types';
 import type { ZodFlawHistoryItemType } from '@/types/zodFlaw';
@@ -58,6 +58,7 @@ vi.mock('@/services/AffectService', () => ({
 
 vi.mock('@/services/AuditService', () => ({
   getFlawAuditHistory: vi.fn(),
+  getFlawAuditHistoryCount: vi.fn(),
 }));
 
 function deferred<T>() {
@@ -136,6 +137,8 @@ describe('useFetchFlaw', () => {
     app?.unmount();
     app = undefined;
     vi.clearAllMocks();
+    vi.mocked(getFlawAuditHistoryCount).mockResolvedValue(0);
+    useFetchFlaw().historyManualLoad.value = false;
     resetFlaw();
     tracking.setAegisMetadata({});
     runtime.value.flags = undefined;
@@ -588,5 +591,95 @@ describe('useFetchFlaw', () => {
     expect(didFetchFail.value).toBe(true);
     expect(mockAddToast).toHaveBeenCalledTimes(1);
     consoleError.mockRestore();
+  });
+
+  it('skips automatic history loading when the audit count reaches the threshold', async () => {
+    runtime.value.flags = { flawHistory: true };
+    vi.mocked(getFlaw).mockResolvedValue(serverFlaw());
+    vi.mocked(getAffects).mockResolvedValue({ data: { results: [] }, response: {} as Response });
+    vi.mocked(getFlawAuditHistoryCount).mockResolvedValue(FLAW_HISTORY_AUTO_LOAD_LIMIT);
+
+    const { fetchFlaw, historyFetchError, historyManualLoad } = useFetchFlaw();
+    await fetchFlaw('CVE-2024-1234');
+    await flushPromises();
+
+    expect(getFlawAuditHistoryCount).toHaveBeenCalledWith('flaw-uuid-1');
+    expect(getFlawAuditHistory).not.toHaveBeenCalled();
+    expect(historyManualLoad.value).toBe(true);
+    expect(flaw.value.history).toBeUndefined();
+    expect(historyFetchError.value).toBe(false);
+    expect(isFlawUpdated.value).toBe(false);
+  });
+
+  it('loads a large history when the user asks for it', async () => {
+    runtime.value.flags = { flawHistory: true };
+    vi.mocked(getFlaw).mockResolvedValue(serverFlaw());
+    vi.mocked(getAffects).mockResolvedValue({ data: { results: [] }, response: {} as Response });
+    vi.mocked(getFlawAuditHistoryCount).mockResolvedValue(FLAW_HISTORY_AUTO_LOAD_LIMIT);
+
+    const { fetchFlaw, historyFetchError, historyManualLoad, loadFlawHistory } = useFetchFlaw();
+    await fetchFlaw('CVE-2024-1234');
+    await flushPromises();
+    expect(historyManualLoad.value).toBe(true);
+
+    const historyDeferred = deferred<ZodFlawHistoryItemType[]>();
+    vi.mocked(getFlawAuditHistory).mockReturnValue(historyDeferred.promise);
+    loadFlawHistory();
+    expect(historyManualLoad.value).toBe(false);
+    expect(getFlawAuditHistory).toHaveBeenCalledWith('flaw-uuid-1');
+
+    const auditHistory = [{ pgh_label: 'update' }] as ZodFlawHistoryItemType[];
+    historyDeferred.resolve(auditHistory);
+    await flushPromises();
+
+    expect(flaw.value.history).toEqual(auditHistory);
+    expect(initialFlaw.value.history).toEqual(auditHistory);
+    expect(historyFetchError.value).toBe(false);
+    expect(isFlawUpdated.value).toBe(false);
+  });
+
+  it('does not offer manual history loading when the feature flag is off', async () => {
+    vi.mocked(getFlaw).mockResolvedValue(serverFlaw());
+    vi.mocked(getAffects).mockResolvedValue({ data: { results: [] }, response: {} as Response });
+
+    const { fetchFlaw, historyManualLoad, loadFlawHistory } = useFetchFlaw();
+    await fetchFlaw('CVE-2024-1234');
+    await flushPromises();
+    loadFlawHistory();
+    await flushPromises();
+
+    expect(getFlawAuditHistoryCount).not.toHaveBeenCalled();
+    expect(getFlawAuditHistory).not.toHaveBeenCalled();
+    expect(historyManualLoad.value).toBe(false);
+    expect(flaw.value.history).toBeUndefined();
+  });
+
+  it('uses historyAutoLoadLimit from runtime flags when it is set', async () => {
+    runtime.value.flags = { flawHistory: true, historyAutoLoadLimit: 5 };
+    vi.mocked(getFlaw).mockResolvedValue(serverFlaw());
+    vi.mocked(getAffects).mockResolvedValue({ data: { results: [] }, response: {} as Response });
+    vi.mocked(getFlawAuditHistoryCount).mockResolvedValue(5);
+
+    const { fetchFlaw, historyManualLoad } = useFetchFlaw();
+    await fetchFlaw('CVE-2024-1234');
+    await flushPromises();
+
+    expect(getFlawAuditHistory).not.toHaveBeenCalled();
+    expect(historyManualLoad.value).toBe(true);
+    expect(flaw.value.history).toBeUndefined();
+  });
+
+  it('keeps the default history auto-load limit when the runtime value is invalid', async () => {
+    runtime.value.flags = { flawHistory: true, historyAutoLoadLimit: 'nope' };
+    vi.mocked(getFlaw).mockResolvedValue(serverFlaw());
+    vi.mocked(getAffects).mockResolvedValue({ data: { results: [] }, response: {} as Response });
+    vi.mocked(getFlawAuditHistoryCount).mockResolvedValue(FLAW_HISTORY_AUTO_LOAD_LIMIT);
+
+    const { fetchFlaw, historyManualLoad } = useFetchFlaw();
+    await fetchFlaw('CVE-2024-1234');
+    await flushPromises();
+
+    expect(getFlawAuditHistory).not.toHaveBeenCalled();
+    expect(historyManualLoad.value).toBe(true);
   });
 });

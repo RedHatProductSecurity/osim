@@ -1,6 +1,11 @@
 # OSIM Changelog
 
 ## [Unreleased]
+
+### Changed
+* Record rejected Aegis AI-Bot suggestions as appended `AI-Bot-Rejected` `aegis_meta` entries instead of removing the pending entry (`OSIDB-5908`)
+
+## [2026.12.0]
 ### Added
 * Color-code flaw form fields with a pending Aegis AI-Bot suggestion with a yellow warning highlight (`OSIDB-5908`)
 * Show pending Aegis AI-Bot impact suggestions with their value, explanation, and metadata, and let analysts accept or reject them from the Impact field (`OSIDB-5908`)
@@ -8,7 +13,7 @@
 * Show whether each affect was created by a user or by automation in a sortable, filterable Provenance column (`OSIDB-5421`)
 
 ### Changed
-* Record rejected Aegis AI-Bot suggestions as appended `AI-Bot-Rejected` `aegis_meta` entries instead of removing the pending entry (`OSIDB-5908`)
+* Load flaw history automatically only when a flaw has fewer records than `OSIM_FLAG_HISTORY_AUTO_LOAD_LIMIT` (default 200), and show a button to load larger histories (`OSIDB-5919`)
 
 ## [2026.11.2]
 
@@ -799,7 +804,8 @@ The first release for user testing, briefly reaching feature parity with OSIDB
 ### Added
 * Early repo layout & Flaw template
 
-[Unreleased]: https://github.com/RedHatProductSecurity/osim/compare/v2026.11.2...HEAD
+[Unreleased]: https://github.com/RedHatProductSecurity/osim/compare/v2026.12.0...HEAD
+[2026.12.0]: https://github.com/RedHatProductSecurity/osim/compare/v2026.11.2...v2026.12.0
 [2026.11.2]: https://github.com/RedHatProductSecurity/osim/compare/v2026.11.1...v2026.11.2
 [2026.11.1]: https://github.com/RedHatProductSecurity/osim/compare/v2026.11.0...v2026.11.1
 [2026.11.0]: https://github.com/RedHatProductSecurity/osim/compare/v2026.10.1...v2026.11.0

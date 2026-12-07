@@ -14,14 +14,22 @@ const props = withDefaults(defineProps<{
   disabled?: boolean;
   error?: boolean;
   history: null | undefined | ZodFlawHistoryItemType[];
+  manualLoad?: boolean;
 }>(), {
   disabled: false,
   error: false,
+  manualLoad: false,
 });
+
+const emit = defineEmits<{
+  loadHistory: [];
+}>();
 
 const { getFieldAegisType, isFieldAegisChange } = useAegisMetadataTracking();
 
-const isLoading = computed(() => !props.disabled && (props.history === undefined || props.history === null));
+const isLoading = computed(() =>
+  !props.disabled && !props.manualLoad && (props.history === undefined || props.history === null),
+);
 
 const startDate = ref<null | string | undefined>(null);
 const endDate = ref<null | string | undefined>(null);
@@ -261,6 +269,15 @@ function clearFilters() {
       <div class="alert alert-secondary mb-0 d-flex align-items-center gap-2">
         <i class="bi bi-info-circle-fill"></i>
         <span>History feature is currently disabled.</span>
+      </div>
+    </template>
+    <template v-else-if="manualLoad">
+      <div class="alert alert-secondary mb-0 d-flex align-items-center gap-2">
+        <i class="bi bi-info-circle-fill"></i>
+        <span>History was not loaded automatically because this flaw has a large history.</span>
+        <button type="button" class="btn btn-sm btn-primary ms-auto" @click="emit('loadHistory')">
+          Load history
+        </button>
       </div>
     </template>
     <template v-else-if="error">
