@@ -14,6 +14,7 @@ import type {
   ZodFlawType,
   ZodFlawAcknowledgmentType,
 } from '@/types/zodFlaw';
+import { deepCopyFromRaw } from '@/utils/helpers';
 import {
   postFlawReference,
   putFlawReference,
@@ -60,33 +61,45 @@ export function useFlawAttributionsModel(flaw: Ref<ZodFlawType>, isSaving: Ref<b
     }
   }
 
-  /** PUT a reference, always forwarding the options argument positionally. */
-  async function putReference(reference: ZodFlawReferenceType, options?: { suppressConflictToast?: boolean }) {
+  /**
+   * PUT a reference, always forwarding the options argument positionally.
+   * Returns the accepted row: the copy the request sent overlaid with the
+   * server response, so edits landing while the request was in flight cannot
+   * read as saved.
+   */
+  async function putReference(
+    reference: ZodFlawReferenceType,
+    options?: { suppressConflictToast?: boolean },
+  ): Promise<ZodFlawReferenceType> {
+    const sent = deepCopyFromRaw(reference);
     const response = await putFlawReference(flaw.value.uuid, reference.uuid, reference as any, options);
     syncReferenceResponse(reference, response);
+    return { ...sent, ...response?.data };
   }
 
   async function updateReference(
     reference: { uuid: string } & ZodFlawReferenceType,
     options?: { suppressConflictToast?: boolean },
-  ) {
+  ): Promise<ZodFlawReferenceType> {
     startSaving();
     try {
       if (options) {
-        await putReference(reference, options);
-        return;
+        return await putReference(reference, options);
       }
       // Option-less callers keep the plain three-argument service call.
+      const sent = deepCopyFromRaw(reference);
       const response = await putFlawReference(flaw.value.uuid, reference.uuid, reference as any);
       syncReferenceResponse(reference, response);
+      return { ...sent, ...response?.data };
     } finally {
       finishSaving();
     }
   }
 
-  async function createReference(reference: ZodFlawReferenceType) {
+  async function createReference(reference: ZodFlawReferenceType): Promise<ZodFlawReferenceType> {
     startSaving();
     try {
+      const sent = deepCopyFromRaw(reference);
       const response = await postFlawReference(flaw.value.uuid, reference);
 
       // Update the local reference with the UUID from the server response.
@@ -97,6 +110,7 @@ export function useFlawAttributionsModel(flaw: Ref<ZodFlawType>, isSaving: Ref<b
           flawReferences.value[index] = { ...reference, ...response.data };
         }
       }
+      return { ...sent, ...response?.data };
     } finally {
       finishSaving();
     }
@@ -140,9 +154,10 @@ export function useFlawAttributionsModel(flaw: Ref<ZodFlawType>, isSaving: Ref<b
     });
   }
 
-  async function createAcknowledgment(acknowledgment: ZodFlawAcknowledgmentType) {
+  async function createAcknowledgment(acknowledgment: ZodFlawAcknowledgmentType): Promise<ZodFlawAcknowledgmentType> {
     startSaving();
     try {
+      const sent = deepCopyFromRaw(acknowledgment);
       const response = await postFlawAcknowledgment(flaw.value.uuid, acknowledgment);
 
       // Update the local acknowledgment with the UUID from the server response.
@@ -153,6 +168,7 @@ export function useFlawAttributionsModel(flaw: Ref<ZodFlawType>, isSaving: Ref<b
           flawAcknowledgments.value[index] = { ...acknowledgment, ...response.data };
         }
       }
+      return { ...sent, ...response?.data };
     } finally {
       finishSaving();
     }
@@ -192,11 +208,17 @@ export function useFlawAttributionsModel(flaw: Ref<ZodFlawType>, isSaving: Ref<b
     }
   }
 
-  /** PUT an acknowledgment, always forwarding the options argument positionally. */
+  /**
+   * PUT an acknowledgment, always forwarding the options argument positionally.
+   * Returns the accepted row: the copy the request sent overlaid with the
+   * server response, so edits landing while the request was in flight cannot
+   * read as saved.
+   */
   async function putAcknowledgment(
     acknowledgment: ZodFlawAcknowledgmentType,
     options?: { suppressConflictToast?: boolean },
-  ) {
+  ): Promise<ZodFlawAcknowledgmentType> {
+    const sent = deepCopyFromRaw(acknowledgment);
     const response = await putFlawAcknowledgment(
       flaw.value.uuid,
       acknowledgment.uuid,
@@ -204,21 +226,23 @@ export function useFlawAttributionsModel(flaw: Ref<ZodFlawType>, isSaving: Ref<b
       options,
     );
     syncAcknowledgmentResponse(acknowledgment, response);
+    return { ...sent, ...response?.data };
   }
 
   async function updateAcknowledgment(
     acknowledgment: ZodFlawAcknowledgmentType,
     options?: { suppressConflictToast?: boolean },
-  ) {
+  ): Promise<ZodFlawAcknowledgmentType> {
     startSaving();
     try {
       if (options) {
-        await putAcknowledgment(acknowledgment, options);
-        return;
+        return await putAcknowledgment(acknowledgment, options);
       }
       // Option-less callers keep the plain three-argument service call.
+      const sent = deepCopyFromRaw(acknowledgment);
       const response = await putFlawAcknowledgment(flaw.value.uuid, acknowledgment.uuid, acknowledgment as any);
       syncAcknowledgmentResponse(acknowledgment, response);
+      return { ...sent, ...response?.data };
     } finally {
       finishSaving();
     }
@@ -253,28 +277,32 @@ export function useFlawAttributionsModel(flaw: Ref<ZodFlawType>, isSaving: Ref<b
     startSaving,
   });
 
-  async function saveReferences(references: ZodFlawReferenceType[]) {
+  async function saveReferences(references: ZodFlawReferenceType[]): Promise<ZodFlawReferenceType[]> {
     startSaving();
     // Bind the save to the flaw it started on: a navigation mid-save must not
     // write the remaining items against the newly loaded flaw.
     const originUuid = flaw.value.uuid;
     const unsaved = [...references];
+    const accepted: ZodFlawReferenceType[] = [];
     try {
       while (unsaved.length > 0) {
-        if (flaw.value.uuid !== originUuid) break;
+        if (flaw.value.uuid !== originUuid) {
+          // The save is incomplete: reject instead of resolving so callers
+          // cannot report an abandoned, partial save as a success.
+          throw new Error('useFlawAttributionsModel::saveReferences() abandoned: the flaw changed during the save');
+        }
         const reference = unsaved[0];
         try {
-          if (reference.uuid) {
-            await updateReference(reference, { suppressConflictToast: true });
-          } else {
-            await createReference(reference);
-          }
+          accepted.push(reference.uuid
+            ? await updateReference(reference, { suppressConflictToast: true })
+            : await createReference(reference));
           unsaved.shift();
         } catch (error) {
           if (!isAttributionConflict(error)) throw error;
           // Staging either opens the collision dialog (it rethrows so the list
           // stays dirty) or adopts the server state and finishes the save.
-          await stageAttributionConflicts('references', error, unsaved, originUuid);
+          const retried = await stageAttributionConflicts('references', error, unsaved, originUuid);
+          accepted.push(...retried as ZodFlawReferenceType[]);
           break;
         }
       }
@@ -285,30 +313,38 @@ export function useFlawAttributionsModel(flaw: Ref<ZodFlawType>, isSaving: Ref<b
       finishSaving();
     }
     afterSaveSuccess();
+    return accepted;
   }
 
-  async function saveAcknowledgments(acknowledgments: ZodFlawAcknowledgmentType[]) {
+  async function saveAcknowledgments(
+    acknowledgments: ZodFlawAcknowledgmentType[],
+  ): Promise<ZodFlawAcknowledgmentType[]> {
     startSaving();
     // Bind the save to the flaw it started on: a navigation mid-save must not
     // write the remaining items against the newly loaded flaw.
     const originUuid = flaw.value.uuid;
     const unsaved = [...acknowledgments];
+    const accepted: ZodFlawAcknowledgmentType[] = [];
     try {
       while (unsaved.length > 0) {
-        if (flaw.value.uuid !== originUuid) break;
+        if (flaw.value.uuid !== originUuid) {
+          // The save is incomplete: reject instead of resolving so callers
+          // cannot report an abandoned, partial save as a success.
+          throw new Error('useFlawAttributionsModel::saveAcknowledgments()'
+            + ' abandoned: the flaw changed during the save');
+        }
         const acknowledgment = unsaved[0];
         try {
-          if (acknowledgment.uuid) {
-            await updateAcknowledgment(acknowledgment, { suppressConflictToast: true });
-          } else {
-            await createAcknowledgment(acknowledgment);
-          }
+          accepted.push(acknowledgment.uuid
+            ? await updateAcknowledgment(acknowledgment, { suppressConflictToast: true })
+            : await createAcknowledgment(acknowledgment));
           unsaved.shift();
         } catch (error) {
           if (!isAttributionConflict(error)) throw error;
           // Staging either opens the collision dialog (it rethrows so the list
           // stays dirty) or adopts the server state and finishes the save.
-          await stageAttributionConflicts('acknowledgments', error, unsaved, originUuid);
+          const retried = await stageAttributionConflicts('acknowledgments', error, unsaved, originUuid);
+          accepted.push(...retried as ZodFlawAcknowledgmentType[]);
           break;
         }
       }
@@ -319,6 +355,7 @@ export function useFlawAttributionsModel(flaw: Ref<ZodFlawType>, isSaving: Ref<b
       finishSaving();
     }
     afterSaveSuccess();
+    return accepted;
   }
 
   function addBlankAcknowledgment(isEmbargoed: boolean) {

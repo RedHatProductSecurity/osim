@@ -195,6 +195,37 @@ describe('useFlawModel attribution collisions', () => {
     expect(useFlaw().flaw.value.references[0].url).toBe('https://example.com/edited');
   });
 
+  it('does not restore pre-save attribution baselines onto a newly loaded flaw', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { flaw, initialFlaw, setFlaw } = useFlaw();
+    const data = flawData();
+    setFlaw(data);
+    // An unsaved reference edit must stay dirty against the pre-save baseline.
+    flaw.value.references[0].url = 'https://example.com/edited';
+
+    let rejectPut!: (reason: unknown) => void;
+    vi.mocked(putFlaw).mockImplementationOnce(() => new Promise((_, reject) => {
+      rejectPut = reject;
+    }) as any);
+
+    const model = mountFlawModel();
+    const saving = model.updateFlaw();
+    // The user navigates to another flaw while the flaw PUT is in flight.
+    const otherFlaw = flawData();
+    otherFlaw.uuid = 'other-flaw';
+    otherFlaw.references = [];
+    setFlaw(otherFlaw);
+    rejectPut({ response: { status: 500 } });
+    await saving;
+    await flushPromises();
+
+    // The failed save must not re-baseline the newly loaded flaw's
+    // collections with the saved flaw's pre-save attribution snapshot.
+    expect(initialFlaw.value.uuid).toBe('other-flaw');
+    expect(initialFlaw.value.references).toEqual([]);
+    expect(model.isSaving.value).toBe(false);
+  });
+
   it('folds server collection additions when confirming a flaw-field conflict', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     const { flaw, setFlaw } = useFlaw();

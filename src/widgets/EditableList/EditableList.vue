@@ -75,13 +75,34 @@ function commitEdit() {
   indexBeingEdited.value = null;
 }
 
-function onSaveComplete() {
-  savedValues.value = deepCopyFromRaw(items.value);
-  // A save that completed while the editor is open must not leave Cancel
-  // holding the pre-edit value: refresh the snapshot so a cancel cannot
-  // revert what the server already accepted.
+function onSaveComplete(acceptedItems?: any[]) {
+  // Rows this save wrote baseline on the accepted copy the parent hands back:
+  // edits landing in the live rows while the requests were in flight must
+  // stay modified, and Cancel must restore the accepted value, not the draft.
+  // Rows the save did not write keep their pre-save baseline for the same
+  // reason. Without accepted items (no save drove this refresh), the live
+  // rows are the best available baseline.
+  const acceptedByUuid = new Map(
+    (acceptedItems ?? []).filter(item => item?.uuid).map(item => [item.uuid, deepCopyFromRaw(item)]),
+  );
+  if (acceptedItems) {
+    savedValues.value = items.value.map((item, index) => {
+      const accepted = acceptedByUuid.get(item.uuid);
+      return accepted ?? savedValues.value[index] ?? deepCopyFromRaw(item);
+    });
+  } else {
+    savedValues.value = deepCopyFromRaw(items.value);
+  }
   if (indexBeingEdited.value !== null && items.value[indexBeingEdited.value] !== undefined) {
-    editSnapshot.value = deepCopyFromRaw(items.value[indexBeingEdited.value]);
+    const editedItem = items.value[indexBeingEdited.value];
+    const accepted = acceptedByUuid.get(editedItem.uuid);
+    // A save that completed while the editor is open must not leave Cancel
+    // holding the pre-edit value: refresh the snapshot from the accepted row
+    // the save wrote, or from the live row when no accepted copy exists.
+    // Rows the save did not write keep the snapshot editing started from.
+    if (accepted || !acceptedItems) {
+      editSnapshot.value = deepCopyFromRaw(accepted ?? editedItem);
+    }
   }
 }
 

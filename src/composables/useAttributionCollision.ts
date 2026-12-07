@@ -31,15 +31,22 @@ export type PendingAttributionConflict = {
   /** Flaw the conflict staged on; the resolution is bound to it. */
   flawUuid: string;
   references: AttributionRebaseResult<ZodFlawReferenceType> | null;
+  /** Items an interrupted list save never wrote; resumed after confirmation. */
+  residual: {
+    acknowledgments: ZodFlawAcknowledgmentType[];
+    references: ZodFlawReferenceType[];
+  };
   /** Server collections the results were rebased against; the new save baseline. */
   server: ServerAttributions;
 };
 
 /** Item savers from useFlawAttributionsModel, reused by the retry and resolution paths. */
 type AttributionItemSavers<TItem> = {
-  create: (item: TItem) => Promise<unknown>;
+  /** Write a new item, returning the server-accepted row. */
+  create: (item: TItem) => Promise<TItem>;
   remove: (uuid: string) => Promise<unknown>;
-  update: (item: TItem) => Promise<unknown>;
+  /** Update an item, returning the server-accepted row. */
+  update: (item: TItem, options?: { suppressConflictToast?: boolean }) => Promise<TItem>;
 };
 
 export type AttributionCollisionState = {
@@ -141,25 +148,39 @@ function resolveAttributionCollection<TItem extends AttributionItem>(
   return { collection: [...kept, ...appended], recreate };
 }
 
+/**
+ * The items an interrupted list save never wrote: everything after the
+ * conflicted item, minus rows the staged dialog settles themselves.
+ */
+function residualItems<TItem extends AttributionItem>(
+  result: AttributionRebaseResult<TItem>,
+  unsaved: readonly TItem[],
+): TItem[] {
+  const conflictedUuids = new Set(result.conflictedRows.map(row => row.uuid));
+  return unsaved.slice(1).filter(item => !item.uuid || !conflictedUuids.has(item.uuid));
+}
+
 /** Re-save the items a conflict interrupted, stamped with the server tokens. */
 async function retryUnsavedItems<TItem extends AttributionItem>(
   unsaved: readonly TItem[],
   current: readonly TItem[],
   serverItems: readonly TItem[],
   savers: AttributionItemSavers<TItem>,
-): Promise<void> {
+): Promise<TItem[]> {
   const serverByUuid = new Map(serverItems.flatMap(item => item.uuid ? [[item.uuid, item] as const] : []));
+  const accepted: TItem[] = [];
   for (const item of unsaved) {
     if (!item.uuid) {
-      await savers.create(item);
+      accepted.push(await savers.create(item));
       continue;
     }
     const local = current.find(currentItem => currentItem.uuid === item.uuid);
     // Adoption dropped items the server removed; nothing is left to save for them.
     if (!local) continue;
     const serverItem = serverByUuid.get(item.uuid);
-    await savers.update(serverItem ? { ...local, updated_dt: serverItem.updated_dt } : local);
+    accepted.push(await savers.update(serverItem ? { ...local, updated_dt: serverItem.updated_dt } : local));
   }
+  return accepted;
 }
 
 /** Re-save the picked sides: kept items, confirmed removals, and kept removals as new items. */
@@ -375,11 +396,13 @@ export function useAttributionCollision(state: AttributionCollisionState) {
     kind: AttributionCollection,
     result: AttributionRebaseResult<ZodFlawAcknowledgmentType | ZodFlawReferenceType>,
     server: ServerAttributions,
+    residual?: readonly (ZodFlawAcknowledgmentType | ZodFlawReferenceType)[],
   ) {
     // The other kind's retained result must pair with the snapshot this stage
     // will baseline to: rebase it against the fresh read, or drop it when
     // that read settled its conflict.
     const retained = rebaseRetainedResult(kind === 'references' ? 'acknowledgments' : 'references', server);
+    const previous = pendingAttributionConflict.value;
     pendingAttributionConflict.value = {
       acknowledgments: kind === 'acknowledgments'
         ? result as AttributionRebaseResult<ZodFlawAcknowledgmentType>
@@ -388,6 +411,16 @@ export function useAttributionCollision(state: AttributionCollisionState) {
       references: kind === 'references'
         ? result as AttributionRebaseResult<ZodFlawReferenceType>
         : retained as AttributionRebaseResult<ZodFlawReferenceType> | null,
+      // An interrupted list save's remainder survives re-staging: only an
+      // explicit replacement (a new interruption of the same kind) overrides it.
+      residual: {
+        acknowledgments: kind === 'acknowledgments' && residual !== undefined
+          ? [...residual] as ZodFlawAcknowledgmentType[]
+          : previous?.residual.acknowledgments ?? [],
+        references: kind === 'references' && residual !== undefined
+          ? [...residual] as ZodFlawReferenceType[]
+          : previous?.residual.references ?? [],
+      },
       server,
     };
   }
@@ -418,7 +451,7 @@ export function useAttributionCollision(state: AttributionCollisionState) {
     return {
       create: (item) => { assertCurrentFlaw(); return savers.create(item); },
       remove: (uuid) => { assertCurrentFlaw(); return savers.remove(uuid); },
-      update: (item) => { assertCurrentFlaw(); return savers.update(item); },
+      update: (item, options) => { assertCurrentFlaw(); return savers.update(item, options); },
     };
   }
 
@@ -426,15 +459,16 @@ export function useAttributionCollision(state: AttributionCollisionState) {
    * Reconcile a 409/404 from an item save, bound to the flaw the save
    * targeted. Either stages the conflicts for the collision dialog and
    * rethrows the save error (so the edit list stays dirty), or adopts the
-   * server changes and retries the remaining unsaved items. A navigation away
-   * from the origin flaw rethrows without staging or retrying.
+   * server changes and retries the remaining unsaved items, returning what
+   * the retried writes accepted. A navigation away from the origin flaw
+   * rethrows without staging or retrying.
    */
   async function stageAttributionConflicts(
     kind: AttributionCollection,
     error: unknown,
     unsaved: readonly (ZodFlawAcknowledgmentType | ZodFlawReferenceType)[],
     originUuid: string,
-  ): Promise<void> {
+  ): Promise<(ZodFlawAcknowledgmentType | ZodFlawReferenceType)[]> {
     // Bind the whole continuation to the flaw the interrupted save targeted.
     // A navigation since the write must stop it before it reads, adopts, or
     // writes against the newly loaded flaw.
@@ -460,18 +494,17 @@ export function useAttributionCollision(state: AttributionCollisionState) {
         REFERENCE_CONFIG,
       );
       if (result.conflicts.length > 0) {
-        stagePending('references', result, server);
+        stagePending('references', result, server, residualItems(result, unsaved));
         throw error;
       }
       const resolved = resolveAttributionCollection(flaw.value.references, result, null);
       flaw.value.references = resolved.collection;
-      await retryUnsavedItems(
+      return retryUnsavedItems(
         unsaved as readonly ZodFlawReferenceType[],
         resolved.collection,
         server.references,
         bindSaversToFlaw(state.references, originUuid),
       );
-      return;
     }
 
     const result = rebaseAttributionCollection(
@@ -482,16 +515,89 @@ export function useAttributionCollision(state: AttributionCollisionState) {
       ACKNOWLEDGMENT_CONFIG,
     );
     if (result.conflicts.length > 0) {
-      stagePending('acknowledgments', result, server);
+      stagePending('acknowledgments', result, server, residualItems(result, unsaved));
       throw error;
     }
     const resolved = resolveAttributionCollection(flaw.value.acknowledgments, result, null);
     flaw.value.acknowledgments = resolved.collection;
-    await retryUnsavedItems(
+    return retryUnsavedItems(
       unsaved as readonly ZodFlawAcknowledgmentType[],
       resolved.collection,
       server.acknowledgments,
       bindSaversToFlaw(state.acknowledgments, originUuid),
+    );
+  }
+
+  /** Write one kind's residual items; see resumeInterruptedSaves. */
+  async function resumeResidualItems<TItem extends AttributionItem>(
+    kind: AttributionCollection,
+    pending: PendingAttributionConflict,
+    settledUuids: ReadonlySet<string>,
+    savers: AttributionItemSavers<TItem>,
+    current: readonly TItem[],
+    serverItems: readonly TItem[],
+    residual: readonly TItem[],
+  ) {
+    // Stamps for the writes come from the snapshot the choices paired with.
+    const serverByUuid = new Map(serverItems.flatMap(item => item.uuid ? [[item.uuid, item] as const] : []));
+    const unsaved = residual.filter(item => !item.uuid || !settledUuids.has(item.uuid));
+    for (let index = 0; index < unsaved.length; index += 1) {
+      const item = unsaved[index];
+      if (flaw.value.uuid !== pending.flawUuid) return;
+      try {
+        if (!item.uuid) {
+          await savers.create(item);
+        } else {
+          // The resolution rewrite may have dropped the row; nothing to write.
+          if (!current.some(row => row.uuid === item.uuid)) continue;
+          const serverItem = serverByUuid.get(item.uuid);
+          await savers.update(
+            serverItem ? { ...item, updated_dt: serverItem.updated_dt } : item,
+            { suppressConflictToast: true },
+          );
+        }
+      } catch (error) {
+        if (!isAttributionConflict(error)) throw error;
+        await stageAttributionConflicts(
+          kind,
+          error,
+          unsaved.slice(index) as unknown as (ZodFlawAcknowledgmentType | ZodFlawReferenceType)[],
+          pending.flawUuid,
+        );
+        return;
+      }
+    }
+  }
+
+  /**
+   * Write the items a staged conflict interrupted the list save of, in order.
+   * Rows the confirmed dialog settled are skipped; a conflicting write
+   * re-stages the dialog with the remaining items, and any other error
+   * propagates to the caller's failure path.
+   */
+  async function resumeInterruptedSaves(pending: PendingAttributionConflict) {
+    // Rows this confirmation already settled: the dialog's writes own them.
+    const settledUuids = new Set([
+      ...pending.references?.conflictedRows ?? [],
+      ...pending.acknowledgments?.conflictedRows ?? [],
+    ].map(row => row.uuid));
+    await resumeResidualItems(
+      'references',
+      pending,
+      settledUuids,
+      bindSaversToFlaw(state.references, pending.flawUuid),
+      flaw.value.references,
+      pending.server.references,
+      pending.residual.references,
+    );
+    await resumeResidualItems(
+      'acknowledgments',
+      pending,
+      settledUuids,
+      bindSaversToFlaw(state.acknowledgments, pending.flawUuid),
+      flaw.value.acknowledgments,
+      pending.server.acknowledgments,
+      pending.residual.acknowledgments,
     );
   }
 
@@ -563,6 +669,9 @@ export function useAttributionCollision(state: AttributionCollisionState) {
       });
       pendingAttributionConflict.value = null;
 
+      // Finish the list save the staged conflict interrupted: the items the
+      // dialog did not settle still need writing before the save counts done.
+      await resumeInterruptedSaves(pending);
       await integrateServerAttributions(pending.flawUuid);
     } catch (error) {
       // A failed write keeps the dialog open. Re-link rows whose recreation

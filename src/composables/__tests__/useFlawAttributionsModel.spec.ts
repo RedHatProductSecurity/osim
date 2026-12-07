@@ -137,6 +137,44 @@ describe('useFlawAttributionsModel', () => {
     expect(isSaving.value).toBe(false);
   });
 
+  it('should return the accepted rows, excluding edits made while the request was in flight', async () => {
+    const existing: ZodFlawReferenceType = {
+      uuid: 'ref-123',
+      description: 'desc',
+      type: 'ARTICLE',
+      url: 'http://example.com/sent',
+      embargoed: false,
+      updated_dt: '2024-01-01T00:00:00Z',
+      alerts: [] };
+    const created: ZodFlawReferenceType = {
+      uuid: '',
+      description: 'new',
+      type: 'ARTICLE',
+      url: 'http://example.com/new',
+      embargoed: false,
+      updated_dt: null,
+      alerts: [] };
+    flaw.value.references = [existing, created];
+    vi.mocked(putFlawReference).mockImplementationOnce(async () => {
+      // An edit lands in the live row while the update request is in flight.
+      existing.url = 'http://example.com/edited-during-save';
+      return { data: { ...existing, url: 'http://example.com/sent', updated_dt: '2024-01-02T00:00:00Z' } } as any;
+    });
+    vi.mocked(postFlawReference).mockResolvedValue({
+      data: { ...created, uuid: 'ref-456', updated_dt: '2024-01-02T00:00:00Z' },
+    } as any);
+
+    const { saveReferences } = useFlawAttributionsModel(flaw, isSaving, afterSaveSuccess);
+
+    const accepted = await saveReferences([existing, created]);
+
+    expect(accepted).toEqual([
+      { ...existing, url: 'http://example.com/sent', updated_dt: '2024-01-02T00:00:00Z' },
+      { ...created, uuid: 'ref-456', updated_dt: '2024-01-02T00:00:00Z' },
+    ]);
+    expect(isSaving.value).toBe(false);
+  });
+
   it('should save acknowledgments successfully', async () => {
     const acknowledgment = {
       uuid: 'ack-123',

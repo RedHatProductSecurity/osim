@@ -208,13 +208,15 @@ const referencesComp = ref<InstanceType<typeof IssueFieldReferences> | null>(nul
 const acknowledgmentsComp = ref<InstanceType<typeof IssueFieldAcknowledgments> | null>(null);
 
 async function handleSaveReferences(references: any[]) {
-  await saveReferences(references);
-  referencesComp.value?.editableListComp?.onSaveComplete();
+  // The accepted rows let the list baseline what the save actually wrote,
+  // not whatever the live rows hold after it resolved.
+  const accepted = await saveReferences(references);
+  referencesComp.value?.editableListComp?.onSaveComplete(accepted);
 }
 
 async function handleSaveAcknowledgments(acknowledgments: any[]) {
-  await saveAcknowledgments(acknowledgments);
-  acknowledgmentsComp.value?.editableListComp?.onSaveComplete();
+  const accepted = await saveAcknowledgments(acknowledgments);
+  acknowledgmentsComp.value?.editableListComp?.onSaveComplete(accepted);
 }
 
 const expandFocusedComponent = (parent_uuid: string) => {

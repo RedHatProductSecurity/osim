@@ -382,6 +382,10 @@ export function useFlawModel() {
     // accepts a server response, unsaved attribution edits must stay dirty
     // against this snapshot instead of reading as clean.
     const preSaveAttributionBaselines = captureStagedBaselines();
+    // Bind the deferred restores to the flaw the save started on, mirroring
+    // the resolution path: a navigation mid-save must not re-baseline the
+    // newly loaded flaw with this flaw's collections.
+    const savedFlawUuid = flaw.value.uuid;
 
     isSaving.value = true;
     const validatedFlaw = validate();
@@ -546,7 +550,12 @@ export function useFlawModel() {
         // earlier queue item may still have rebuilt the whole baseline from
         // the working model; restore the pre-save baselines so unsaved
         // attribution edits stay dirty and detectable.
-        afterSuccessQueue.push(() => acceptServerCollections(preSaveAttributionBaselines));
+        afterSuccessQueue.push(() => {
+          // The baseline belongs to the saved flaw; skip it when navigation
+          // changed the loaded flaw, as the resolution path does.
+          if (flaw.value.uuid !== savedFlawUuid) return;
+          acceptServerCollections(preSaveAttributionBaselines);
+        });
       }
       afterSaveSuccess(afterSuccessQueue);
     }
