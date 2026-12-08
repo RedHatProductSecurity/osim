@@ -529,7 +529,7 @@ export function useAttributionCollision(state: AttributionCollisionState) {
   }
 
   /** Write one kind's residual items; see resumeInterruptedSaves. */
-  async function resumeResidualItems<TItem extends AttributionItem>(
+  async function resumeResidualItems<TItem extends AttributionItem, TField extends keyof TItem & string>(
     kind: AttributionCollection,
     pending: PendingAttributionConflict,
     settledUuids: ReadonlySet<string>,
@@ -537,6 +537,7 @@ export function useAttributionCollision(state: AttributionCollisionState) {
     current: readonly TItem[],
     serverItems: readonly TItem[],
     residual: readonly TItem[],
+    config: AttributionConfig<TItem, TField>,
   ) {
     // Stamps for the writes come from the snapshot the choices paired with.
     const serverByUuid = new Map(serverItems.flatMap(item => item.uuid ? [[item.uuid, item] as const] : []));
@@ -548,11 +549,17 @@ export function useAttributionCollision(state: AttributionCollisionState) {
         if (!item.uuid) {
           await savers.create(item);
         } else {
+          // The queue only identifies the row: write the reconciled values it
+          // holds now, not the queued snapshot the interruption captured.
+          const local = current.find(row => row.uuid === item.uuid);
           // The resolution rewrite may have dropped the row; nothing to write.
-          if (!current.some(row => row.uuid === item.uuid)) continue;
+          if (!local) continue;
           const serverItem = serverByUuid.get(item.uuid);
+          // A row the reconciliation already converged with the server copy
+          // needs no write; sending it would only replay known values.
+          if (serverItem && itemsEqual(local, serverItem, config.fields)) continue;
           await savers.update(
-            serverItem ? { ...item, updated_dt: serverItem.updated_dt } : item,
+            serverItem ? { ...local, updated_dt: serverItem.updated_dt } : local,
             { suppressConflictToast: true },
           );
         }
@@ -589,6 +596,7 @@ export function useAttributionCollision(state: AttributionCollisionState) {
       flaw.value.references,
       pending.server.references,
       pending.residual.references,
+      REFERENCE_CONFIG,
     );
     await resumeResidualItems(
       'acknowledgments',
@@ -598,6 +606,7 @@ export function useAttributionCollision(state: AttributionCollisionState) {
       flaw.value.acknowledgments,
       pending.server.acknowledgments,
       pending.residual.acknowledgments,
+      ACKNOWLEDGMENT_CONFIG,
     );
   }
 
@@ -702,15 +711,17 @@ export function useAttributionCollision(state: AttributionCollisionState) {
    */
   async function refreshPendingAttributions(): Promise<void> {
     const previous = pendingAttributionConflict.value;
-    pendingAttributionConflict.value = null;
     let server: ServerAttributions;
     try {
       server = await readServerAttributions(previous?.flawUuid);
     } catch (error) {
       console.error('useAttributionCollision::refreshPendingAttributions() failed to reload flaw', error);
-      pendingAttributionConflict.value = previous;
       return;
     }
+    // The staged pending stays for the merge: a kind the fresh read still
+    // conflicts re-stages through stagePending, which preserves its residual
+    // queue — the rows an interrupted list save still has to write — while
+    // kinds the fresh read settles drop through clearStagedKind.
     mergeServerAttributions(server);
   }
 

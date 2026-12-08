@@ -39,6 +39,8 @@ const indexBeingEdited = ref<null | number>(null);
 const isBeingEdited = (index: number) => indexBeingEdited.value === index;
 /** The row as it was when editing began; a cancel restores exactly this. */
 const editSnapshot = ref<any>(null);
+/** Uuid of the row being edited; a background merge can shift row indexes. */
+const editedUuid = ref<null | string>(null);
 const savedValues = ref<any[]>([]);
 
 function modifiedItem(index: number) {
@@ -59,8 +61,14 @@ function saveItems() {
   emit('item:save', itemsToSave.value);
 }
 
-function cancelEdit(index: number) {
-  items.value[index] = deepCopyFromRaw(editSnapshot.value);
+function cancelEdit() {
+  // Restore by uuid: reconciliation may have removed or moved rows since
+  // editing began, so the index can point at a different row. A row the
+  // reconciliation removed just closes the editor without a restore.
+  const index = editedUuid.value !== null
+    ? items.value.findIndex(item => item.uuid === editedUuid.value)
+    : -1;
+  if (index !== -1) items.value[index] = deepCopyFromRaw(editSnapshot.value);
   indexBeingEdited.value = null;
 }
 
@@ -68,6 +76,7 @@ function setEdit(index: number) {
   // Capture the row as editing begins: server changes a background merge
   // adopted since the last save must not be resurrected by a cancel.
   editSnapshot.value = deepCopyFromRaw(items.value[index]);
+  editedUuid.value = items.value[index].uuid || null;
   indexBeingEdited.value = index;
 }
 
@@ -93,15 +102,20 @@ function onSaveComplete(acceptedItems?: any[]) {
   } else {
     savedValues.value = deepCopyFromRaw(items.value);
   }
-  if (indexBeingEdited.value !== null && items.value[indexBeingEdited.value] !== undefined) {
-    const editedItem = items.value[indexBeingEdited.value];
-    const accepted = acceptedByUuid.get(editedItem.uuid);
-    // A save that completed while the editor is open must not leave Cancel
-    // holding the pre-edit value: refresh the snapshot from the accepted row
-    // the save wrote, or from the live row when no accepted copy exists.
-    // Rows the save did not write keep the snapshot editing started from.
-    if (accepted || !acceptedItems) {
-      editSnapshot.value = deepCopyFromRaw(accepted ?? editedItem);
+  if (indexBeingEdited.value !== null && editedUuid.value !== null) {
+    // Locate the edited row by uuid: a save that completed while the editor
+    // was open may have shifted the rows around it.
+    const editedIndex = items.value.findIndex(item => item.uuid === editedUuid.value);
+    if (editedIndex !== -1) {
+      const editedItem = items.value[editedIndex];
+      const accepted = acceptedByUuid.get(editedItem.uuid);
+      // A save that completed while the editor is open must not leave Cancel
+      // holding the pre-edit value: refresh the snapshot from the accepted row
+      // the save wrote, or from the live row when no accepted copy exists.
+      // Rows the save did not write keep the snapshot editing started from.
+      if (accepted || !acceptedItems) {
+        editSnapshot.value = deepCopyFromRaw(accepted ?? editedItem);
+      }
     }
   }
 }
@@ -174,7 +188,7 @@ defineExpose({ isExpanded, onSaveComplete });
                 v-if="indexBeingEdited === itemIndex"
                 type="button"
                 class="btn ps-0 pt-0 pe-2"
-                @click="cancelEdit(itemIndex)"
+                @click="cancelEdit()"
               >
                 <i class="bi bi-x fs-4">
                   <span class="visually-hidden">Cancel {{ entityName }} Edit </span>

@@ -119,4 +119,49 @@ describe('editableList', () => {
     await saveButton(wrapper).trigger('click');
     expect(emittedSave(wrapper, 0)).toEqual([]);
   });
+
+  it('restores the edited row by uuid after a merge removes a row before it', async () => {
+    const items = reactive([
+      row(),
+      row({ uuid: 'row-b', url: 'https://example.com/b' }),
+      row({ uuid: 'row-c', url: 'https://example.com/c' }),
+    ]);
+    const wrapper = mountList(items);
+
+    // Open the editor on the middle row and edit it.
+    await wrapper.findAll('.bi-pencil')[1].trigger('click');
+    items[1].url = 'https://example.com/b-edited';
+
+    // A background merge removes the first row, shifting the edited row up.
+    items.splice(0, 1);
+
+    await wrapper.find('.bi-x').trigger('click');
+
+    // Cancel restores the edited row by its uuid, not whichever row now sits
+    // at the index the editor opened on.
+    expect(items[0]).toEqual(row({ uuid: 'row-b', url: 'https://example.com/b' }));
+    expect(items[1]).toEqual(row({ uuid: 'row-c', url: 'https://example.com/c' }));
+  });
+
+  it('closes the editor without restoring when the merge removed the edited row', async () => {
+    const items = reactive([
+      row(),
+      row({ uuid: 'row-b', url: 'https://example.com/b' }),
+      row({ uuid: 'row-c', url: 'https://example.com/c' }),
+    ]);
+    const wrapper = mountList(items);
+
+    await wrapper.findAll('.bi-pencil')[1].trigger('click');
+    items[1].url = 'https://example.com/b-edited';
+
+    // The merge removes the row being edited; the third row shifts into its
+    // index, so the editor's cancel button now sits on a different row.
+    items.splice(1, 1);
+
+    await wrapper.find('.bi-x').trigger('click');
+
+    // Nothing was restored over the shifted row, and the editor closed.
+    expect(items).toEqual([row(), row({ uuid: 'row-c', url: 'https://example.com/c' })]);
+    expect(wrapper.find('.bi-x').exists()).toBe(false);
+  });
 });

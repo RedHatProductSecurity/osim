@@ -14,7 +14,12 @@ import type {
   ZodFlawType,
   ZodFlawAcknowledgmentType,
 } from '@/types/zodFlaw';
-import { deepCopyFromRaw } from '@/utils/helpers';
+import { deepCopyFromRaw, jsonEquals } from '@/utils/helpers';
+import {
+  ACKNOWLEDGMENT_FIELDS,
+  REFERENCE_FIELDS,
+  type AttributionItem,
+} from '@/utils/attributionRebase';
 import {
   postFlawReference,
   putFlawReference,
@@ -23,6 +28,41 @@ import {
   putFlawAcknowledgment,
   deleteFlawAcknowledgment,
 } from '@/services/FlawService';
+
+/**
+ * Apply a save response to a live row without losing edits that landed
+ * while the request was in flight: server-managed fields (uuid,
+ * updated_dt, alerts) come from the response, while user-editable fields
+ * keep the live value whenever it moved past the submitted snapshot.
+ */
+function applyResponseToLiveRow<TItem extends Record<string, any>>(
+  live: TItem,
+  sent: TItem,
+  response: Record<string, any>,
+  editableFields: readonly string[],
+): TItem {
+  const merged = { ...live, ...response } as Record<string, any>;
+  for (const field of editableFields) {
+    if (!jsonEquals((live as Record<string, any>)[field], (sent as Record<string, any>)[field])) {
+      merged[field] = (live as Record<string, any>)[field];
+    }
+  }
+  return merged as TItem;
+}
+
+/**
+ * The collection baseline with each accepted row advanced to its
+ * server-accepted copy; rows the baseline never saw (creates) append.
+ */
+function advanceAcceptedRows<TItem extends AttributionItem>(
+  baseline: readonly TItem[],
+  accepted: readonly TItem[],
+): TItem[] {
+  const acceptedByUuid = new Map(accepted.flatMap(item => item.uuid ? [[item.uuid, item] as const] : []));
+  const advanced = baseline.map(row => acceptedByUuid.get(row.uuid) ?? row);
+  const baselineUuids = new Set(baseline.map(row => row.uuid).filter(Boolean));
+  return [...advanced, ...accepted.filter(item => item.uuid && !baselineUuids.has(item.uuid))];
+}
 
 export function useFlawAttributionsModel(flaw: Ref<ZodFlawType>, isSaving: Ref<boolean>, afterSaveSuccess: () => void) {
   const { acceptServerCollections, initialFlaw } = useFlaw();
@@ -52,13 +92,20 @@ export function useFlawAttributionsModel(flaw: Ref<ZodFlawType>, isSaving: Ref<b
   });
 
   /** Sync the concurrency token from a PUT response back into the list. */
-  function syncReferenceResponse(reference: { uuid: string }, response?: { data?: any }) {
-    if (response?.data) {
-      const index = flawReferences.value.findIndex(ref => ref.uuid === reference.uuid);
-      if (index !== -1) {
-        flawReferences.value[index] = { ...flawReferences.value[index], ...response.data };
-      }
-    }
+  function syncReferenceResponse(
+    reference: { uuid: string },
+    sent: ZodFlawReferenceType,
+    response?: { data?: any },
+  ) {
+    if (!response?.data) return;
+    const index = flawReferences.value.findIndex(ref => ref.uuid === reference.uuid);
+    if (index === -1) return;
+    flawReferences.value[index] = applyResponseToLiveRow(
+      flawReferences.value[index],
+      sent,
+      response.data,
+      REFERENCE_FIELDS,
+    );
   }
 
   /**
@@ -73,7 +120,7 @@ export function useFlawAttributionsModel(flaw: Ref<ZodFlawType>, isSaving: Ref<b
   ): Promise<ZodFlawReferenceType> {
     const sent = deepCopyFromRaw(reference);
     const response = await putFlawReference(flaw.value.uuid, reference.uuid, reference as any, options);
-    syncReferenceResponse(reference, response);
+    syncReferenceResponse(reference, sent, response);
     return { ...sent, ...response?.data };
   }
 
@@ -89,7 +136,7 @@ export function useFlawAttributionsModel(flaw: Ref<ZodFlawType>, isSaving: Ref<b
       // Option-less callers keep the plain three-argument service call.
       const sent = deepCopyFromRaw(reference);
       const response = await putFlawReference(flaw.value.uuid, reference.uuid, reference as any);
-      syncReferenceResponse(reference, response);
+      syncReferenceResponse(reference, sent, response);
       return { ...sent, ...response?.data };
     } finally {
       finishSaving();
@@ -107,7 +154,12 @@ export function useFlawAttributionsModel(flaw: Ref<ZodFlawType>, isSaving: Ref<b
       if (response?.data?.uuid) {
         const index = flawReferences.value.findIndex(ref => toRaw(ref) === toRaw(reference));
         if (index !== -1) {
-          flawReferences.value[index] = { ...reference, ...response.data };
+          flawReferences.value[index] = applyResponseToLiveRow(
+            flawReferences.value[index],
+            sent,
+            response.data,
+            REFERENCE_FIELDS,
+          );
         }
       }
       return { ...sent, ...response?.data };
@@ -165,7 +217,12 @@ export function useFlawAttributionsModel(flaw: Ref<ZodFlawType>, isSaving: Ref<b
       if (response?.data?.uuid) {
         const index = flawAcknowledgments.value.findIndex(ack => toRaw(ack) === toRaw(acknowledgment));
         if (index !== -1) {
-          flawAcknowledgments.value[index] = { ...acknowledgment, ...response.data };
+          flawAcknowledgments.value[index] = applyResponseToLiveRow(
+            flawAcknowledgments.value[index],
+            sent,
+            response.data,
+            ACKNOWLEDGMENT_FIELDS,
+          );
         }
       }
       return { ...sent, ...response?.data };
@@ -199,13 +256,20 @@ export function useFlawAttributionsModel(flaw: Ref<ZodFlawType>, isSaving: Ref<b
   }
 
   /** Sync the concurrency token from a PUT response back into the list. */
-  function syncAcknowledgmentResponse(acknowledgment: { uuid: string }, response?: { data?: any }) {
-    if (response?.data) {
-      const index = flawAcknowledgments.value.findIndex(ack => ack.uuid === acknowledgment.uuid);
-      if (index !== -1) {
-        flawAcknowledgments.value[index] = { ...flawAcknowledgments.value[index], ...response.data };
-      }
-    }
+  function syncAcknowledgmentResponse(
+    acknowledgment: { uuid: string },
+    sent: ZodFlawAcknowledgmentType,
+    response?: { data?: any },
+  ) {
+    if (!response?.data) return;
+    const index = flawAcknowledgments.value.findIndex(ack => ack.uuid === acknowledgment.uuid);
+    if (index === -1) return;
+    flawAcknowledgments.value[index] = applyResponseToLiveRow(
+      flawAcknowledgments.value[index],
+      sent,
+      response.data,
+      ACKNOWLEDGMENT_FIELDS,
+    );
   }
 
   /**
@@ -225,7 +289,7 @@ export function useFlawAttributionsModel(flaw: Ref<ZodFlawType>, isSaving: Ref<b
       acknowledgment as any,
       options,
     );
-    syncAcknowledgmentResponse(acknowledgment, response);
+    syncAcknowledgmentResponse(acknowledgment, sent, response);
     return { ...sent, ...response?.data };
   }
 
@@ -241,7 +305,7 @@ export function useFlawAttributionsModel(flaw: Ref<ZodFlawType>, isSaving: Ref<b
       // Option-less callers keep the plain three-argument service call.
       const sent = deepCopyFromRaw(acknowledgment);
       const response = await putFlawAcknowledgment(flaw.value.uuid, acknowledgment.uuid, acknowledgment as any);
-      syncAcknowledgmentResponse(acknowledgment, response);
+      syncAcknowledgmentResponse(acknowledgment, sent, response);
       return { ...sent, ...response?.data };
     } finally {
       finishSaving();
@@ -282,6 +346,9 @@ export function useFlawAttributionsModel(flaw: Ref<ZodFlawType>, isSaving: Ref<b
     // Bind the save to the flaw it started on: a navigation mid-save must not
     // write the remaining items against the newly loaded flaw.
     const originUuid = flaw.value.uuid;
+    // Guards the baseline advance below: the baseline object is replaced on
+    // every flaw load, so a mid-save reload must not receive this save's rows.
+    const originBaseline = initialFlaw.value;
     const unsaved = [...references];
     const accepted: ZodFlawReferenceType[] = [];
     try {
@@ -306,11 +373,27 @@ export function useFlawAttributionsModel(flaw: Ref<ZodFlawType>, isSaving: Ref<b
           break;
         }
       }
+      // Baseline the rows the server accepted so the reconcile below compares
+      // against what this save wrote, not the page-load copies: a newer server
+      // change can then adopt instead of conflicting with no draft present,
+      // while edits made after submission still read as dirty.
+      if (flaw.value.uuid === originUuid && initialFlaw.value === originBaseline) {
+        acceptServerCollections({
+          references: advanceAcceptedRows(initialFlaw.value.references as ZodFlawReferenceType[], accepted),
+        });
+      }
       // Fold in server-side changes the save did not touch, staging any
       // both-side overlap it finds for the collision dialog.
       await integrateServerAttributions(originUuid);
     } finally {
       finishSaving();
+    }
+    // The queue can empty before the loop guard runs again: reject a save the
+    // user navigated away from during its final write or reload so callers
+    // cannot report it as a success. A failed same-flaw reload stays a
+    // success; the server accepted those writes.
+    if (flaw.value.uuid !== originUuid) {
+      throw new Error('useFlawAttributionsModel::saveReferences() abandoned: the flaw changed during the save');
     }
     afterSaveSuccess();
     return accepted;
@@ -323,6 +406,9 @@ export function useFlawAttributionsModel(flaw: Ref<ZodFlawType>, isSaving: Ref<b
     // Bind the save to the flaw it started on: a navigation mid-save must not
     // write the remaining items against the newly loaded flaw.
     const originUuid = flaw.value.uuid;
+    // Guards the baseline advance below: the baseline object is replaced on
+    // every flaw load, so a mid-save reload must not receive this save's rows.
+    const originBaseline = initialFlaw.value;
     const unsaved = [...acknowledgments];
     const accepted: ZodFlawAcknowledgmentType[] = [];
     try {
@@ -348,11 +434,31 @@ export function useFlawAttributionsModel(flaw: Ref<ZodFlawType>, isSaving: Ref<b
           break;
         }
       }
+      // Baseline the rows the server accepted so the reconcile below compares
+      // against what this save wrote, not the page-load copies: a newer server
+      // change can then adopt instead of conflicting with no draft present,
+      // while edits made after submission still read as dirty.
+      if (flaw.value.uuid === originUuid && initialFlaw.value === originBaseline) {
+        acceptServerCollections({
+          acknowledgments: advanceAcceptedRows(
+            initialFlaw.value.acknowledgments as ZodFlawAcknowledgmentType[],
+            accepted,
+          ),
+        });
+      }
       // Fold in server-side changes the save did not touch, staging any
       // both-side overlap it finds for the collision dialog.
       await integrateServerAttributions(originUuid);
     } finally {
       finishSaving();
+    }
+    // The queue can empty before the loop guard runs again: reject a save the
+    // user navigated away from during its final write or reload so callers
+    // cannot report it as a success. A failed same-flaw reload stays a
+    // success; the server accepted those writes.
+    if (flaw.value.uuid !== originUuid) {
+      throw new Error('useFlawAttributionsModel::saveAcknowledgments()'
+        + ' abandoned: the flaw changed during the save');
     }
     afterSaveSuccess();
     return accepted;
