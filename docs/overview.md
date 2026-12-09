@@ -62,6 +62,32 @@
     * Therefore, Pinia would add complexity in this case without significant
       benefit
 
+## KPI refresh loop
+
+The dashboard requests `/analysis/kpi/osidb-bot` with `limit=1000` and repeats
+the identical request until a response reports `progress.complete`. Each
+request refreshes at most `limit` stale flaws from OSIDB server-side (and
+pays one flaw-index scan under the caller's own OSIDB session, which is what
+scopes the served flaws to that caller's visibility), then scores the whole
+selection from the server's cache. Every response therefore carries the
+best-effort `entries`, `features`, and `total_flaws_processed` over the
+selection, so partial results are shown live while the loop runs. Until
+`complete` is true the numbers can be wrong in both directions -- flaws not
+yet refreshed are missing, and stale cached flaws are still counted with
+their old values -- so only the final response is authoritative. There is no
+cursor and no selection state between requests; the only state is the
+server-side per-flaw cache, which also means a failed run's progress is kept
+and the next run resumes from there. The status line shows the refresh
+progress (`X / Y flaws refreshed` from `progress.refreshed_flaws` /
+`progress.selected_flaws`) with a remaining-time estimate from the observed
+request cadence; the bar follows the exact `refreshed_flaws` /
+`selected_flaws` ratio. OSIM cuts off a server that never converges after
+200 requests.
+
+Actual HTTP 503 failures receive up to three retries. Failed or aborted runs
+retain the metrics received so far with an incomplete warning and require a
+manual Refresh. CSV downloads remain disabled while results are incomplete.
+
 ## Deployment
 
 * `OSIM_`-prefixed environment variables store static information about the UI

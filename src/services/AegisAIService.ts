@@ -10,6 +10,8 @@ import type {
   AegisKpiMetrics,
   AegisKpiQuery,
   AegisBotKpiMetrics,
+  AegisBotKpiOptions,
+  AegisBotKpiProgressCallback,
   AegisKpiFeatureParamType,
   AegisProgrammaticFeedbackPayload,
   AegisMultiAnalysisParams,
@@ -24,7 +26,7 @@ export type AegisAIFetchCallbacks = {
   // afterFetch?: (response: Response) => Promise<void> | void;
 };
 
-type CacheOptions = 'default' | 'force-cache' | 'no-cache' | 'only-if-cached' | 'reload';
+type CacheOptions = RequestCache;
 
 export type AegisAIGetFetchOptions = {
   cache?: CacheOptions;
@@ -32,6 +34,7 @@ export type AegisAIGetFetchOptions = {
   headers?: Record<string, string>;
   method: 'GET' | 'get';
   params?: Record<string, any>;
+  signal?: AbortSignal;
   url: string;
 };
 
@@ -41,6 +44,7 @@ export type AegisAIPostFetchOptions = {
   headers?: Record<string, string>;
   method: 'POST' | 'post';
   params?: Record<string, any>;
+  signal?: AbortSignal;
   url: string;
 };
 
@@ -74,9 +78,11 @@ export async function aegisAIFetch(config: AegisAIFetchOptions, factoryOptions?:
       mode: 'cors',
       credentials: 'include',
       cache: config?.cache,
+      signal: config.signal,
       body,
     });
   } catch (e) {
+    if (config.signal?.aborted) throw e;
     console.error('❌ AEGIS-AI Fetch failed:', e);
     const isNetworkError = e instanceof TypeError;
     const errorMsg = isNetworkError
@@ -173,13 +179,106 @@ function queryStringFromParams(params: Record<string, any>) {
   return queryString ? `?${queryString}` : '';
 }
 
+function isRetryableKpiError(error: unknown): boolean {
+  if (!error || typeof error !== 'object' || !('response' in error)) return false;
+  const response = (error as { response?: unknown }).response;
+  if (!response || typeof response !== 'object') return false;
+  return (response as { status?: unknown }).status === 503;
+}
+
+function retryDelay(attempt: number, signal?: AbortSignal): Promise<void> {
+  signal?.throwIfAborted();
+  return new Promise((resolve, reject) => {
+    const abort = () => {
+      clearTimeout(timer);
+      reject(signal?.reason);
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', abort);
+      resolve();
+    }, Math.min(250 * 2 ** attempt, 1000));
+    signal?.addEventListener('abort', abort, { once: true });
+  });
+}
+
+// The requested osidb-bot KPI refresh bound: the server refreshes at most
+// this many stale flaws per request (1000 is its hard cap), so this is the
+// round-trip lever -- a higher limit trades longer requests for far fewer
+// of them on large cold selections.
+export const BOT_KPI_MAX_FLAWS_PER_REQUEST = 1000;
+
 export class AegisAIService {
+  // Monotonic id of the latest bot KPI fetch: starting a new one supersedes
+  // any refresh loop still in flight on this service instance.
+  private botKpiController?: AbortController;
+  private botKpiFetchId = 0;
   isFetching: Ref<boolean>;
+  // Optional hook invoked after each response of the bot KPI refresh loop
+  // (see getBotKpiMetrics) with the flaws refreshed so far and selected total.
+  onBotKpiProgress?: AegisBotKpiProgressCallback;
   requestDuration: Ref<number>;
 
   constructor() {
     this.isFetching = ref(false);
     this.requestDuration = ref(0);
+  }
+
+  private async fetchBotKpiSnapshot(
+    query: AegisKpiQuery, options: AegisBotKpiOptions,
+  ): Promise<AegisBotKpiMetrics> {
+    const result = await this.fetchKpi({
+      method: 'GET',
+      url: '/analysis/kpi/osidb-bot',
+      signal: options.signal,
+      params: {
+        ...query,
+        detail: true,
+        limit: BOT_KPI_MAX_FLAWS_PER_REQUEST,
+      },
+    });
+    if (!Array.isArray(result.data?.entries)) {
+      throw new TypeError('The Aegis server does not support detailed bot KPI reports yet.');
+    }
+    return result.data;
+  }
+
+  private async fetchBotKpiUntilComplete(
+    query: AegisKpiQuery, options: AegisBotKpiOptions, fetchId: number,
+    onProgress?: AegisBotKpiProgressCallback,
+  ): Promise<AegisBotKpiMetrics> {
+    // Each request refreshes at most `limit` stale flaws server-side and
+    // scores the whole selection from the cache, so the client repeats the
+    // identical request until the server reports the refresh complete; every
+    // response is a full best-effort snapshot. The bound stops a server that
+    // never converges.
+    for (let requests = 0; requests < 200; requests++) {
+      options.signal?.throwIfAborted();
+      const snapshot = await this.fetchBotKpiSnapshot(query, options);
+      options.signal?.throwIfAborted();
+      if (fetchId !== this.botKpiFetchId) throw new Error('osidb-bot KPI fetch was superseded by a newer request.');
+      const { progress } = snapshot;
+      if (progress) onProgress?.(progress.refreshed_flaws, progress.selected_flaws);
+      options.onSnapshot?.(snapshot);
+      if (!progress || progress.complete) return snapshot;
+    }
+    throw new Error('osidb-bot KPI refresh did not complete after 200 requests.');
+  }
+
+  private async fetchKpi(config: AegisAIGetFetchOptions | AegisAIPostFetchOptions) {
+    for (let attempt = 0; ; attempt++) {
+      config.signal?.throwIfAborted();
+      try {
+        return await this.fetch({ ...config, cache: 'no-store' }, {
+          beforeFetch: async (options) => {
+            options.headers = await aegisAuthHeaders();
+            options.signal?.throwIfAborted();
+          },
+        });
+      } catch (error) {
+        if (attempt >= 3 || !isRetryableKpiError(error)) throw error;
+        await retryDelay(attempt, config.signal);
+      }
+    }
   }
 
   /**
@@ -299,20 +398,21 @@ export class AegisAIService {
     }
   }
 
-  async getBotKpiMetrics(query: AegisKpiQuery = {}): Promise<AegisBotKpiMetrics> {
-    const result = await this.fetch({
-      method: 'GET',
-      url: '/analysis/kpi/osidb-bot',
-      params: { ...query, detail: true },
-    }, {
-      beforeFetch: async (options) => {
-        options.headers = await aegisAuthHeaders();
-      },
-    });
-    if (!Array.isArray(result.data?.entries)) {
-      throw new TypeError('The Aegis server does not support detailed bot KPI reports yet.');
+  /** Publish best-effort snapshots while the server refreshes the osidb-bot KPI cache. */
+  async getBotKpiMetrics(query: AegisKpiQuery = {}, options: AegisBotKpiOptions = {}): Promise<AegisBotKpiMetrics> {
+    this.botKpiController?.abort(new Error('osidb-bot KPI fetch was superseded by a newer request.'));
+    const controller = new AbortController();
+    this.botKpiController = controller;
+    const abort = () => controller.abort(options.signal?.reason);
+    options.signal?.addEventListener('abort', abort, { once: true });
+    if (options.signal?.aborted) abort();
+    const fetchId = ++this.botKpiFetchId;
+    const onProgress = this.onBotKpiProgress;
+    try {
+      return await this.fetchBotKpiUntilComplete(query, { ...options, signal: controller.signal }, fetchId, onProgress);
+    } finally {
+      options.signal?.removeEventListener('abort', abort);
     }
-    return result.data;
   }
 
   /**
@@ -333,17 +433,14 @@ export class AegisAIService {
   }
 
   async getKpiMetrics(
-    feature: AegisKpiFeatureParamType = 'all', query: AegisKpiQuery = {},
+    feature: AegisKpiFeatureParamType = 'all', query: AegisKpiQuery = {}, signal?: AbortSignal,
   ): Promise<AegisKpiMetrics> {
     try {
-      const result = await this.fetch({
+      const result = await this.fetchKpi({
         method: 'GET',
         url: '/analysis/kpi/cve',
         params: { feature, ...query },
-      }, {
-        beforeFetch: async (options) => {
-          options.headers = await aegisAuthHeaders();
-        },
+        signal,
       });
 
       return result.data;
