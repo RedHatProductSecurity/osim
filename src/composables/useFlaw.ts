@@ -1,8 +1,11 @@
 import { ref, readonly, computed } from 'vue';
 
-import type { ZodFlawCVSSType, ZodFlawLabelType, ZodFlawType } from '@/types/zodFlaw';
-import { deepCopyFromRaw, mergeBy, serializeWithExclude } from '@/utils/helpers';
+import { clearCvssConflict } from '@/composables/cvssConflictState';
+
 import type { ZodAffectType } from '@/types';
+import type { ZodFlawCVSSType, ZodFlawLabelType, ZodFlawType } from '@/types/zodFlaw';
+import { replaceMatchingCvssScore } from '@/utils/cvssRebase';
+import { deepCopyFromRaw, mergeBy, serializeWithExclude } from '@/utils/helpers';
 
 const flaw = ref<ZodFlawType>(blankFlaw());
 const initialFlaw = ref<ZodFlawType>(blankFlaw());
@@ -18,6 +21,7 @@ function resetFlaw() {
   flaw.value = blankFlaw();
   initialFlaw.value = blankFlaw();
   serverChosenFlawFields.value = new Set();
+  clearCvssConflict();
 }
 
 type FlawDataType = RelatedDataType | ZodFlawType;
@@ -27,7 +31,9 @@ type WithUUID = { uuid: string }[];
 function setFlaw(flawData: FlawDataType, key?: FlawFieldsWithEndpoints, replace: boolean = true) {
   const previousFlaw = flaw.value;
   if (!key) {
-    flaw.value = flawData as ZodFlawType;
+    const nextFlaw = flawData as ZodFlawType;
+    if (previousFlaw.uuid && nextFlaw.uuid !== previousFlaw.uuid) clearCvssConflict();
+    flaw.value = nextFlaw;
     if (flawData !== previousFlaw && previousFlaw.uuid && (flawData as ZodFlawType).uuid === previousFlaw.uuid) {
       serverChosenFlawFields.value = new Set();
       flawResyncCount.value += 1;
@@ -103,6 +109,62 @@ function acceptSavedAffects(saved: ZodAffectType[]) {
   );
 }
 
+function acceptSavedCvssScores(saved: ZodFlawCVSSType[]) {
+  if (!saved.length) return;
+  flaw.value.cvss_scores = saved.reduce(
+    (scores, score) => replaceMatchingCvssScore(scores, score),
+    flaw.value.cvss_scores ?? [],
+  );
+  // Advance only scores that saved. Copying flaw.value would mark unsaved
+  // versions (e.g. V4 while V3 landed) as clean in the baseline.
+  initialFlaw.value.cvss_scores = saved.reduce(
+    (scores, score) => replaceMatchingCvssScore(scores, deepCopyFromRaw(score)),
+    deepCopyFromRaw(initialFlaw.value.cvss_scores ?? []),
+  );
+}
+
+function acceptDeletedCvssScores(deletedUuids: string[]) {
+  if (!deletedUuids.length) return;
+  const gone = new Set(deletedUuids);
+  const keep = (scores: ZodFlawCVSSType[]) => scores.filter(score => !score.uuid || !gone.has(score.uuid));
+  flaw.value.cvss_scores = keep(flaw.value.cvss_scores ?? []);
+  initialFlaw.value.cvss_scores = keep(initialFlaw.value.cvss_scores ?? []);
+}
+
+/** Set the save baseline for one score to the conflict's server snapshot. */
+function acceptCvssBaseline(score: ZodFlawCVSSType) {
+  initialFlaw.value.cvss_scores = replaceMatchingCvssScore(
+    initialFlaw.value.cvss_scores ?? [],
+    deepCopyFromRaw(score),
+  );
+}
+
+/** Drop a score from the flaw baseline after accepting a server deletion or recreate. */
+function clearCvssBaseline(issuer?: null | string, version?: null | string) {
+  initialFlaw.value.cvss_scores = (initialFlaw.value.cvss_scores ?? []).filter(
+    score => !(score.issuer === issuer && score.cvss_version === version),
+  );
+}
+
+/** Sync affect CVSS without replacing other local affect field edits. */
+function acceptSavedAffectCvss(saved: ZodAffectType[]) {
+  if (!saved.length) return;
+  const byUuid = new Map(saved.flatMap(affect =>
+    affect.uuid ? [[affect.uuid, affect] as const] : []));
+  const patch = (row: ZodAffectType) => {
+    const next = row.uuid ? byUuid.get(row.uuid) : undefined;
+    if (!next) return row;
+    return {
+      ...row,
+      cvss_scores: deepCopyFromRaw(next.cvss_scores ?? []),
+      // Keep the previous affect token. Adopting next.updated_dt while parent
+      // fields stay local would let a later PUT overwrite concurrent parent edits.
+    };
+  };
+  flaw.value.affects = flaw.value.affects.map(patch);
+  initialFlaw.value.affects = initialFlaw.value.affects.map(patch);
+}
+
 function dropAffects(uuids: string[]) {
   if (!uuids.length) return;
   const gone = new Set(uuids);
@@ -144,7 +206,12 @@ export function useFlaw() {
     acceptServerFlaw,
     acceptServerTimestamp,
     acceptAddedAffects,
+    acceptCvssBaseline,
+    acceptDeletedCvssScores,
+    acceptSavedAffectCvss,
     acceptSavedAffects,
+    acceptSavedCvssScores,
+    clearCvssBaseline,
     dropAffects,
     resetFlaw,
     setFlaw,

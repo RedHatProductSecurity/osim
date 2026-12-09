@@ -17,6 +17,9 @@ import { type CollisionChoice } from '@/utils/flawRebase';
 import { deepCopyFromRaw } from '@/utils/helpers';
 
 import { useFlaw } from './useFlaw';
+import { AffectReloadDiscarded, isAffectReloadDiscarded } from './sessionErrors';
+
+export { AffectReloadDiscarded, isAffectReloadDiscarded };
 
 type AffectList = ShallowRef<ZodAffectType[]>;
 
@@ -34,18 +37,6 @@ export type AffectCollisionState = {
 type BulkFailure = { errors?: Record<string, string | string[]>; index?: number };
 
 export type AffectUpdateResult = { hasErrors: boolean; results: ZodAffectType[] };
-
-/** The affect list changed while a reload was in flight, so the response must not be applied. */
-export class AffectReloadDiscarded extends Error {
-  constructor() {
-    super('Affect reload discarded because the flaw changed.');
-    this.name = 'AffectReloadDiscarded';
-  }
-}
-
-export function isAffectReloadDiscarded(error: unknown): boolean {
-  return error instanceof AffectReloadDiscarded;
-}
 
 function loadServerAffects(flawId: string) {
   if (!flawId) return Promise.resolve([] as ZodAffectType[]);
