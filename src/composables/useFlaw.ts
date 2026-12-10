@@ -51,6 +51,10 @@ function setLateFlawField<K extends 'affects' | 'history'>(key: K, value: NonNul
   initialFlaw.value[key] = deepCopyFromRaw(value);
 }
 
+function syncSavedLabels(labels: ZodFlawLabelType[]) {
+  initialFlaw.value.labels = deepCopyFromRaw(labels);
+}
+
 // Update only server-owned affect fields; setFlaw would reset the baseline for unrelated dirty flaw edits.
 function syncLinkedAffect(
   loadedFlaw: ZodFlawType, affectUuid: string, tracker: ZodAffectType['tracker'], updatedDt?: null | string,
@@ -150,6 +154,7 @@ export function useFlaw() {
     setFlaw,
     setLateFlawField,
     syncLinkedAffect,
+    syncSavedLabels,
   };
 }
 

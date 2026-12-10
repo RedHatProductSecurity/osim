@@ -1,7 +1,9 @@
-import { computed, type App } from 'vue';
+import { computed, defineComponent, h, nextTick, type App } from 'vue';
 
-import { flushPromises } from '@vue/test-utils';
+import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
 import { createTestingPinia } from '@pinia/testing';
+
+import FlawLabelsTable from '@/components/FlawLabels/FlawLabelsTable.vue';
 
 import { useFlawModel } from '@/composables/useFlawModel';
 import { useAegisMetadataTracking } from '@/composables/aegis/useAegisMetadataTracking';
@@ -15,8 +17,9 @@ import type { ZodFlawType, ZodAffectType } from '@/types';
 import { FlawLabelTypeEnum } from '@/types/zodFlaw';
 import { deleteAffects, getAffects, postAffects, putAffects } from '@/services/AffectService';
 import { getFlaw, postFlaw, putFlaw } from '@/services/FlawService';
-import { createLabel } from '@/services/LabelsService';
+import { createLabel, deleteLabel, updateLabel } from '@/services/LabelsService';
 import { deepCopyFromRaw } from '@/utils/helpers';
+import { useToastStore } from '@/stores/ToastStore';
 
 import { useFlaw } from '../useFlaw';
 import { useAffectsModel } from '../useAffectsModel';
@@ -84,6 +87,7 @@ vi.mock('@/services/LabelsService', () => ({
 describe('useFlawModel', () => {
   let app: App;
   let watcherApp: App | undefined;
+  let labelsTable: undefined | VueWrapper;
   const { resetFlaw: globalResetFlaw } = useFlaw();
   const { initializeAffects } = useAffectsModel().actions;
 
@@ -129,6 +133,8 @@ describe('useFlawModel', () => {
     app?.unmount();
     watcherApp?.unmount();
     watcherApp = undefined;
+    labelsTable?.unmount();
+    labelsTable = undefined;
   });
 
   it('initializes with correct default values', () => {
@@ -686,6 +692,848 @@ describe('useFlawModel', () => {
       // would remount the form and drop this label before createLabel runs.
       expect(updatedDtDuringLabelSave).toBe(loadedUpdatedDt);
       expect(flaw.value.updated_dt).toBe(savedUpdatedDt);
+    });
+
+    it('opens a collision dialog for a duplicate context label', async () => {
+      const { setFlaw } = useFlaw();
+      const loaded = deepCopyFromRaw(sampleFlawFull as ZodFlawType);
+      loaded.labels = [];
+      setFlaw(loaded);
+      const pending = {
+        name: 'kscope-in',
+        type: FlawLabelTypeEnum.CONTEXT_BASED,
+        state: 'NEW' as const,
+        contributor: 'mine@local.invalid',
+      };
+      const serverLabel = { ...pending, uuid: 'server-label', contributor: 'server@local.invalid' };
+      const model = mountFlawModel();
+      const { labels, newLabels } = useFlawLabels();
+      labels.value[pending.name] = pending;
+      newLabels.value.add(pending.name);
+      vi.mocked(createLabel).mockRejectedValueOnce({
+        response: { status: 400, data: { name: ['Label \'kscope-in\' already exists.'] } },
+      });
+      vi.mocked(getFlaw).mockResolvedValue({ ...loaded, labels: [serverLabel] });
+
+      await model.updateFlaw();
+      await flushPromises();
+
+      expect(model.showCollisionDialog.value).toBe(true);
+      expect(model.collisionConflicts.value).toEqual([expect.objectContaining({
+        id: 'kscope-in.create',
+        label: 'Label kscope-in (create)',
+      })]);
+      expect(newLabels.value.has(pending.name)).toBe(true);
+      expect(labels.value[pending.name]).toMatchObject(pending);
+
+      await model.confirmCollisionDialog({ 'kscope-in.create': 'server' });
+      expect(model.showCollisionDialog.value).toBe(false);
+      expect(newLabels.value.size).toBe(0);
+      expect(labels.value[pending.name]).toEqual(serverLabel);
+    });
+
+    it('keeps a resolved label when the immediate flaw refresh is stale', async () => {
+      const { flaw, setFlaw } = useFlaw();
+      const loaded = deepCopyFromRaw(sampleFlawFull as ZodFlawType);
+      loaded.labels = [];
+      setFlaw(loaded);
+      const model = mountFlawModel();
+      const { labels, newLabels } = useFlawLabels();
+      const mine = { name: 'kscope-in', type: FlawLabelTypeEnum.CONTEXT_BASED, state: 'NEW' as const };
+      const server = { ...mine, uuid: 'server-label' };
+      labels.value[mine.name] = mine;
+      newLabels.value.add(mine.name);
+      vi.mocked(createLabel).mockRejectedValueOnce({
+        response: { status: 400, data: { name: ['Label \'kscope-in\' already exists.'] } },
+      });
+      vi.mocked(getFlaw).mockResolvedValue({ ...loaded, labels: [server] });
+      await model.updateFlaw();
+      await flushPromises();
+      vi.mocked(getFlaw).mockResolvedValueOnce({ ...loaded, labels: [server] })
+        .mockResolvedValueOnce({ ...loaded, labels: [] });
+
+      await model.confirmCollisionDialog({ 'kscope-in.create': 'server' });
+      await flushPromises();
+      expect(flaw.value.labels).toEqual([server]);
+      expect(labels.value[mine.name]).toEqual(server);
+      expect(model.showCollisionDialog.value).toBe(false);
+    });
+
+    it('keeps refreshed untouched labels while overlaying a resolved label', async () => {
+      const { flaw, setFlaw } = useFlaw();
+      const loaded = deepCopyFromRaw(sampleFlawFull as ZodFlawType);
+      loaded.labels = [];
+      setFlaw(loaded);
+      const model = mountFlawModel();
+      const { labels, newLabels } = useFlawLabels();
+      const mine = { name: 'first', type: FlawLabelTypeEnum.CONTEXT_BASED, state: 'NEW' as const };
+      const server = { ...mine, uuid: 'first-uuid' };
+      const other = { name: 'second', type: FlawLabelTypeEnum.ALIAS, uuid: 'second-uuid' };
+      labels.value.first = mine;
+      newLabels.value.add('first');
+      vi.mocked(createLabel).mockRejectedValueOnce({
+        response: { status: 400, data: { name: ['Label first already exists.'] } },
+      });
+      vi.mocked(getFlaw).mockResolvedValue({ ...loaded, labels: [server] });
+      await model.updateFlaw();
+      await flushPromises();
+      vi.mocked(getFlaw).mockResolvedValueOnce({ ...loaded, labels: [server] })
+        .mockResolvedValueOnce({ ...loaded, labels: [other] });
+      await model.confirmCollisionDialog({ 'first.create': 'server' });
+      expect(flaw.value.labels).toEqual([other, server]);
+    });
+
+    it('retains a prior decision and removal when a later label fails resolution', async () => {
+      const { flaw, setFlaw } = useFlaw();
+      const loaded = deepCopyFromRaw(sampleFlawFull as ZodFlawType);
+      const first = { name: 'first',
+        type: FlawLabelTypeEnum.CONTEXT_BASED,
+        uuid: 'first-uuid',
+        state: 'NEW' as const,
+        contributor: 'original' };
+      const second = { ...first, name: 'second', uuid: 'second-uuid' };
+      loaded.labels = [first, second];
+      setFlaw(loaded);
+      const model = mountFlawModel();
+      const { deletedLabels, labels, updatedLabels } = useFlawLabels(loaded.labels);
+      labels.value.first = { ...first, contributor: 'mine' };
+      updatedLabels.value.add('first');
+      deletedLabels.value.add('second');
+      vi.mocked(updateLabel).mockRejectedValueOnce({ response: { status: 409 } });
+      vi.mocked(deleteLabel).mockRejectedValueOnce({ response: { status: 409 } });
+      const remote = { ...first, contributor: 'theirs' };
+      const remoteSecond = { ...second, contributor: 'theirs' };
+      vi.mocked(getFlaw).mockResolvedValue({ ...loaded, labels: [remote, remoteSecond] });
+      await model.updateFlaw();
+      await flushPromises();
+      vi.mocked(deleteLabel).mockRejectedValueOnce(new Error('network'));
+      await model.confirmCollisionDialog({ 'first.contributor': 'server', 'second.delete': 'mine' });
+      expect(labels.value.first).toEqual(remote);
+      expect(model.collisionConflicts.value.map(item => item.id)).toEqual(['second.delete']);
+
+      vi.mocked(getFlaw).mockResolvedValue({ ...loaded, labels: [first, remoteSecond] });
+      await model.confirmCollisionDialog({ 'second.delete': 'server' });
+      expect(flaw.value.labels).toEqual([first, remoteSecond]);
+    });
+
+    it('uses a newer server row after an earlier label decision and a later resolution failure', async () => {
+      const { flaw, initialFlaw, setFlaw } = useFlaw();
+      const loaded = deepCopyFromRaw(sampleFlawFull as ZodFlawType);
+      const first = { name: 'first',
+        type: FlawLabelTypeEnum.CONTEXT_BASED,
+        uuid: 'first-uuid',
+        state: 'NEW' as const,
+        contributor: 'original' };
+      const second = { ...first, name: 'second', uuid: 'second-uuid' };
+      loaded.labels = [first, second];
+      setFlaw(loaded);
+      const model = mountFlawModel();
+      const { deletedLabels, labels, updatedLabels } = useFlawLabels(loaded.labels);
+      labels.value.first = { ...first, contributor: 'mine' };
+      updatedLabels.value.add('first');
+      deletedLabels.value.add('second');
+      vi.mocked(updateLabel).mockRejectedValueOnce({ response: { status: 409 } });
+      vi.mocked(deleteLabel).mockRejectedValueOnce({ response: { status: 409 } });
+      const remote = { ...first, contributor: 'theirs' };
+      vi.mocked(getFlaw).mockResolvedValue({ ...loaded, labels: [remote, second] });
+      await model.updateFlaw();
+      await flushPromises();
+      vi.mocked(deleteLabel).mockRejectedValueOnce(new Error('network'));
+      await model.confirmCollisionDialog({ 'first.contributor': 'server', 'second.delete': 'mine' });
+      expect(model.collisionConflicts.value.map(item => item.id)).toEqual(['second.delete']);
+
+      const newer = { ...remote, contributor: 'newer' };
+      vi.mocked(getFlaw).mockResolvedValueOnce({ ...loaded, labels: [remote, second] })
+        .mockResolvedValueOnce({ ...loaded, labels: [newer, second] });
+      await model.confirmCollisionDialog({ 'second.delete': 'server' });
+      expect(flaw.value.labels).toEqual([newer, second]);
+      expect(initialFlaw.value.labels).toEqual([newer, second]);
+      expect(labels.value.first).toEqual(newer);
+    });
+
+    it('keeps a disjoint edit written with a Server choice when the refresh is stale', async () => {
+      const { flaw, initialFlaw, setFlaw } = useFlaw();
+      const loaded = deepCopyFromRaw(sampleFlawFull as ZodFlawType);
+      const original = { name: 'first',
+        type: FlawLabelTypeEnum.CONTEXT_BASED,
+        uuid: 'first-uuid',
+        state: 'NEW' as const,
+        contributor: 'original' };
+      const second = { ...original, name: 'second', uuid: 'second-uuid' };
+      loaded.labels = [original, second];
+      setFlaw(loaded);
+      const model = mountFlawModel();
+      const { deletedLabels, labels, updatedLabels } = useFlawLabels(loaded.labels);
+      const mine = { ...original, state: 'REQ' as const, contributor: 'mine' };
+      labels.value.first = mine;
+      updatedLabels.value.add('first');
+      deletedLabels.value.add('second');
+      vi.mocked(updateLabel).mockRejectedValueOnce({ response: { status: 409 } });
+      vi.mocked(deleteLabel).mockRejectedValueOnce({ response: { status: 409 } });
+      const remote = { ...original, contributor: 'theirs' };
+      vi.mocked(getFlaw).mockResolvedValue({ ...loaded, labels: [remote, second] });
+      await model.updateFlaw();
+      await flushPromises();
+      const saved = { ...remote, state: mine.state };
+      vi.mocked(updateLabel).mockResolvedValueOnce({ data: saved, response: {} as Response });
+      vi.mocked(deleteLabel).mockRejectedValueOnce(new Error('network'));
+      await model.confirmCollisionDialog({ 'first.contributor': 'server', 'second.delete': 'mine' });
+      expect(updateLabel).toHaveBeenLastCalledWith(loaded.uuid, saved);
+      expect(model.collisionConflicts.value.map(item => item.id)).toEqual(['second.delete']);
+      await model.confirmCollisionDialog({ 'second.delete': 'server' });
+      expect(flaw.value.labels).toEqual([second, saved]);
+      expect(initialFlaw.value.labels).toEqual([second, saved]);
+      expect(labels.value.first).toEqual(saved);
+    });
+
+    it('keeps a mixed refresh row when it differs from both the pre-write and saved rows', async () => {
+      const { flaw, setFlaw } = useFlaw();
+      const loaded = deepCopyFromRaw(sampleFlawFull as ZodFlawType);
+      const original = { name: 'first',
+        uuid: 'first-uuid',
+        type: FlawLabelTypeEnum.CONTEXT_BASED,
+        state: 'NEW' as const,
+        contributor: 'original' };
+      loaded.labels = [original];
+      setFlaw(loaded);
+      const model = mountFlawModel();
+      const { labels, updatedLabels } = useFlawLabels(loaded.labels);
+      labels.value.first = { ...original, state: 'REQ' };
+      updatedLabels.value.add('first');
+      const saved = { ...original, state: 'REQ' as const, contributor: 'server' };
+      vi.mocked(updateLabel).mockResolvedValueOnce({ data: saved, response: {} as Response });
+      vi.mocked(getFlaw).mockResolvedValueOnce({ ...loaded, labels: [{ ...original, state: 'REQ' }] });
+
+      await model.updateFlaw();
+      expect(flaw.value.labels).toEqual([{ ...original, state: 'REQ' }]);
+    });
+
+    it('applies committed labels if refresh fails, leaving failed edits pending', async () => {
+      const { flaw, initialFlaw, setFlaw } = useFlaw();
+      const loaded = deepCopyFromRaw(sampleFlawFull as ZodFlawType);
+      const original = { name: 'first',
+        uuid: 'first-uuid',
+        type: FlawLabelTypeEnum.CONTEXT_BASED,
+        state: 'NEW' as const };
+      loaded.labels = [original];
+      setFlaw(loaded);
+      const model = mountFlawModel();
+      const { labels, newLabels, savingLabels, updatedLabels } = useFlawLabels(loaded.labels);
+      labels.value.first = { ...original, state: 'REQ' };
+      updatedLabels.value.add('first');
+      labels.value.second = { name: 'second', type: FlawLabelTypeEnum.CONTEXT_BASED, state: 'NEW' };
+      newLabels.value.add('second');
+      const saved = { ...original, state: 'REQ' as const };
+      vi.mocked(updateLabel).mockResolvedValueOnce({ data: saved, response: {} as Response });
+      vi.mocked(createLabel).mockRejectedValueOnce(new Error('create failed'));
+      vi.mocked(getFlaw).mockRejectedValueOnce(new Error('refresh failed'));
+      const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+      try {
+        await model.updateFlaw();
+        expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('Error updating flaw:'), expect.anything());
+      } finally {
+        errorSpy.mockRestore();
+      }
+      expect(flaw.value.labels).toEqual([saved]);
+      expect(initialFlaw.value.labels).toEqual([saved]);
+      expect(labels.value.first).toEqual(saved);
+      expect(labels.value.second).toBeDefined();
+      expect(newLabels.value.has('second')).toBe(true);
+      expect(updatedLabels.value.size).toBe(0);
+      expect(savingLabels.value).toBe(false);
+    });
+
+    it('does not apply a queued PUT response after navigating to another editor', async () => {
+      const { flaw, setFlaw } = useFlaw();
+      const loaded = deepCopyFromRaw(sampleFlawFull as ZodFlawType);
+      loaded.labels = [];
+      setFlaw(loaded);
+      const model = mountFlawModel();
+      useFlawLabels(loaded.labels);
+      flaw.value.title = 'changed';
+      let finishPut!: (result: ZodFlawType) => void;
+      vi.mocked(putFlaw).mockImplementationOnce(() => new Promise((resolve) => { finishPut = resolve; }));
+      const saving = model.updateFlaw();
+      await flushPromises();
+      const other = { ...loaded, uuid: 'other-flaw', title: 'other', affects: [affectRow('other-affect', 'LOW')] };
+      setFlaw(other);
+      useFlawLabels(other.labels ?? []);
+      finishPut({ ...loaded, title: 'saved' });
+      await saving;
+      expect(flaw.value.uuid).toBe(other.uuid);
+      expect(flaw.value.title).toBe('other');
+      expect(flaw.value.affects).toEqual(other.affects);
+    });
+
+    it('does not release a newer flaw save lock from an older save', async () => {
+      const { setFlaw } = useFlaw();
+      const loaded = deepCopyFromRaw(sampleFlawFull as ZodFlawType);
+      loaded.labels = [];
+      setFlaw(loaded);
+      const model = mountFlawModel();
+      const { labelLockFlawUuid, labels, newLabels, savingLabels } = useFlawLabels(loaded.labels);
+      labels.value.first = { name: 'first', type: FlawLabelTypeEnum.CONTEXT_BASED, state: 'NEW' };
+      newLabels.value.add('first');
+      let finishWrite!: (result: Awaited<ReturnType<typeof createLabel>>) => void;
+      vi.mocked(createLabel).mockImplementationOnce(() => new Promise((resolve) => { finishWrite = resolve; }));
+      const firstSave = model.updateFlaw();
+      await flushPromises();
+      expect(savingLabels.value).toBe(true);
+      const other = { ...loaded, uuid: 'different-flaw', labels: [] };
+      setFlaw(other);
+      useFlawLabels(other.labels);
+      labels.value.second = { name: 'second', type: FlawLabelTypeEnum.CONTEXT_BASED, state: 'NEW' };
+      newLabels.value.add('second');
+      let finishSecond!: (result: Awaited<ReturnType<typeof createLabel>>) => void;
+      vi.mocked(createLabel).mockImplementationOnce(() => new Promise((resolve) => { finishSecond = resolve; }));
+      const secondSave = model.updateFlaw();
+      await flushPromises();
+      // The old lock cannot be inherited by a new flaw after navigation.
+      expect(createLabel).toHaveBeenCalledTimes(2);
+      finishWrite({ data: { ...labels.value.first, uuid: 'first-uuid' }, response: {} as Response });
+      await firstSave;
+      expect(savingLabels.value).toBe(true);
+      expect(labelLockFlawUuid.value).toBe(other.uuid);
+      finishSecond({ data: { ...labels.value.second, uuid: 'second-uuid' }, response: {} as Response });
+      await secondSave;
+      expect(savingLabels.value).toBe(false);
+    });
+
+    it('keeps fresh untouched labels when a create fails alongside a confirmed write', async () => {
+      const { flaw, setFlaw } = useFlaw();
+      const loaded = deepCopyFromRaw(sampleFlawFull as ZodFlawType);
+      const first = { name: 'first',
+        uuid: 'first-uuid',
+        type: FlawLabelTypeEnum.CONTEXT_BASED,
+        state: 'NEW' as const };
+      const untouched = { name: 'untouched', uuid: 'other-uuid', type: FlawLabelTypeEnum.ALIAS };
+      loaded.labels = [first, untouched];
+      setFlaw(loaded);
+      const model = mountFlawModel();
+      const { labels, newLabels, updatedLabels } = useFlawLabels(loaded.labels);
+      labels.value.first = { ...first, state: 'REQ' };
+      updatedLabels.value.add('first');
+      labels.value.pending = { name: 'pending', type: FlawLabelTypeEnum.CONTEXT_BASED, state: 'NEW' };
+      newLabels.value.add('pending');
+      const saved = { ...first, state: 'REQ' as const };
+      const fresh = { ...untouched, contributor: 'server' };
+      vi.mocked(updateLabel).mockResolvedValueOnce({ data: saved, response: {} as Response });
+      vi.mocked(createLabel).mockRejectedValueOnce(new Error('create failed'));
+      vi.mocked(getFlaw).mockResolvedValueOnce({ ...loaded, labels: [saved, fresh] });
+
+      await model.updateFlaw();
+
+      expect(flaw.value.labels).toEqual([saved, fresh]);
+      expect(labels.value.untouched).toEqual(fresh);
+      expect(labels.value.pending).toBeDefined();
+      expect(newLabels.value.has('pending')).toBe(true);
+    });
+
+    it('keeps a successful create and delete when another label conflicts and the refresh is stale', async () => {
+      const { flaw, setFlaw } = useFlaw();
+      const loaded = deepCopyFromRaw(sampleFlawFull as ZodFlawType);
+      const removed = { name: 'removed', uuid: 'removed-uuid', type: FlawLabelTypeEnum.ALIAS };
+      const conflicting = { name: 'conflicting',
+        uuid: 'conflicting-uuid',
+        type: FlawLabelTypeEnum.CONTEXT_BASED,
+        state: 'NEW' as const,
+        contributor: 'original' };
+      loaded.labels = [removed, conflicting];
+      setFlaw(loaded);
+      const model = mountFlawModel();
+      const { deletedLabels, labels, newLabels, updatedLabels } = useFlawLabels(loaded.labels);
+      const created = { name: 'created', type: FlawLabelTypeEnum.CONTEXT_BASED, state: 'NEW' as const };
+      const saved = { ...created, uuid: 'created-uuid' };
+      labels.value.created = created;
+      newLabels.value.add('created');
+      deletedLabels.value.add('removed');
+      labels.value.conflicting = { ...conflicting, contributor: 'mine' };
+      updatedLabels.value.add('conflicting');
+      vi.mocked(createLabel).mockResolvedValueOnce({ data: saved, response: {} as Response });
+      vi.mocked(deleteLabel).mockResolvedValueOnce({} as Awaited<ReturnType<typeof deleteLabel>>);
+      vi.mocked(updateLabel).mockRejectedValueOnce({ response: { status: 409 } });
+      const remote = { ...conflicting, contributor: 'theirs' };
+      vi.mocked(getFlaw).mockResolvedValue({ ...loaded, labels: [removed, remote] });
+      await model.updateFlaw();
+      await flushPromises();
+      await model.confirmCollisionDialog({ 'conflicting.contributor': 'server' });
+      expect(flaw.value.labels).toEqual([remote, saved]);
+      expect(labels.value.removed).toBeUndefined();
+      expect(labels.value.created).toEqual(saved);
+    });
+
+    it('keeps successful removals on partial failure without clearing the failed create', async () => {
+      const { flaw, initialFlaw, setFlaw } = useFlaw();
+      const loaded = deepCopyFromRaw(sampleFlawFull as ZodFlawType);
+      const removed = { name: 'removed', uuid: 'removed-uuid', type: FlawLabelTypeEnum.ALIAS };
+      loaded.labels = [removed];
+      setFlaw(loaded);
+      const model = mountFlawModel();
+      const { deletedLabels, labels, newLabels } = useFlawLabels(loaded.labels);
+      const pending = { name: 'pending', type: FlawLabelTypeEnum.CONTEXT_BASED, state: 'NEW' as const };
+      labels.value.pending = pending;
+      newLabels.value.add('pending');
+      deletedLabels.value.add('removed');
+      vi.mocked(createLabel).mockRejectedValueOnce(new Error('network'));
+      vi.mocked(deleteLabel).mockResolvedValueOnce({} as Awaited<ReturnType<typeof deleteLabel>>);
+      vi.mocked(getFlaw).mockResolvedValueOnce({ ...loaded, labels: [] });
+      await model.updateFlaw();
+      await flushPromises();
+      expect(flaw.value.labels).toEqual([]);
+      expect(initialFlaw.value.labels).toEqual([]);
+      expect(labels.value.removed).toBeUndefined();
+      expect(labels.value.pending).toEqual(pending);
+      expect(newLabels.value.has('pending')).toBe(true);
+    });
+
+    it('keeps a completed resolution after cancelling another failed choice', async () => {
+      const { flaw, initialFlaw, setFlaw } = useFlaw();
+      const loaded = deepCopyFromRaw(sampleFlawFull as ZodFlawType);
+      const first = { name: 'first',
+        type: FlawLabelTypeEnum.CONTEXT_BASED,
+        uuid: 'first-uuid',
+        state: 'NEW' as const,
+        contributor: 'original' };
+      const second = { ...first, name: 'second', uuid: 'second-uuid' };
+      loaded.labels = [first, second];
+      setFlaw(loaded);
+      const model = mountFlawModel();
+      const { deletedLabels, labels, updatedLabels } = useFlawLabels(loaded.labels);
+      labels.value.first = { ...first, contributor: 'mine' };
+      updatedLabels.value.add('first');
+      deletedLabels.value.add('second');
+      vi.mocked(updateLabel).mockRejectedValueOnce({ response: { status: 409 } });
+      vi.mocked(deleteLabel).mockRejectedValueOnce({ response: { status: 409 } });
+      const remote = { ...first, contributor: 'theirs' };
+      vi.mocked(getFlaw).mockResolvedValue({ ...loaded, labels: [remote, second] });
+      await model.updateFlaw();
+      await flushPromises();
+      const saved = { ...first, contributor: 'mine' };
+      vi.mocked(updateLabel).mockResolvedValueOnce({ data: saved, response: {} as Response });
+      vi.mocked(deleteLabel).mockRejectedValueOnce(new Error('network'));
+      await model.confirmCollisionDialog({ 'first.contributor': 'mine', 'second.delete': 'mine' });
+      model.cancelCollisionDialog();
+      expect(flaw.value.labels).toEqual([second, saved]);
+      expect(initialFlaw.value.labels).toEqual([second, saved]);
+      expect(deletedLabels.value.has('second')).toBe(true);
+      expect(labels.value.first).toEqual(saved);
+    });
+
+    it('keeps a recreated label when the final refresh returns its old UUID', async () => {
+      const { flaw, setFlaw } = useFlaw();
+      const loaded = deepCopyFromRaw(sampleFlawFull as ZodFlawType);
+      const original = { name: 'first',
+        type: FlawLabelTypeEnum.CONTEXT_BASED,
+        uuid: 'old-uuid',
+        state: 'NEW' as const };
+      loaded.labels = [original];
+      setFlaw(loaded);
+      const model = mountFlawModel();
+      const { labels, updatedLabels } = useFlawLabels(loaded.labels);
+      labels.value.first = { ...original, state: 'REQ' };
+      updatedLabels.value.add('first');
+      vi.mocked(updateLabel).mockRejectedValueOnce({ response: { status: 404 } });
+      vi.mocked(getFlaw).mockResolvedValueOnce({ ...loaded, labels: [] });
+      await model.updateFlaw();
+      await flushPromises();
+      const created = { ...original, state: 'REQ' as const, uuid: 'new-uuid' };
+      vi.mocked(createLabel).mockResolvedValueOnce({ data: created, response: {} as Response });
+      vi.mocked(getFlaw).mockResolvedValueOnce({ ...loaded, labels: [] })
+        .mockResolvedValueOnce({ ...loaded, labels: [original] });
+      await model.confirmCollisionDialog({ 'first.update': 'mine' });
+      expect(flaw.value.labels).toEqual([created]);
+      expect(labels.value.first).toEqual(created);
+    });
+
+    it('keeps a confirmed update deletion when the final refresh returns the old UUID', async () => {
+      const { flaw, initialFlaw, setFlaw } = useFlaw();
+      const loaded = deepCopyFromRaw(sampleFlawFull as ZodFlawType);
+      const original = { name: 'first',
+        type: FlawLabelTypeEnum.CONTEXT_BASED,
+        uuid: 'old-uuid',
+        state: 'NEW' as const };
+      loaded.labels = [original];
+      setFlaw(loaded);
+      const model = mountFlawModel();
+      const { labels, updatedLabels } = useFlawLabels(loaded.labels);
+      labels.value.first = { ...original, state: 'REQ' };
+      updatedLabels.value.add('first');
+      vi.mocked(updateLabel).mockRejectedValueOnce({ response: { status: 404 } });
+      vi.mocked(getFlaw).mockResolvedValueOnce({ ...loaded, labels: [] });
+      await model.updateFlaw();
+      await flushPromises();
+      vi.mocked(getFlaw).mockResolvedValueOnce({ ...loaded, labels: [] })
+        .mockResolvedValueOnce({ ...loaded, labels: [original] });
+      await model.confirmCollisionDialog({ 'first.update': 'server' });
+      expect(flaw.value.labels).toEqual([]);
+      expect(initialFlaw.value.labels).toEqual([]);
+      expect(labels.value.first).toBeUndefined();
+    });
+
+    it('keeps a Mine write in the flaw baseline when the final refresh is stale', async () => {
+      const { flaw, initialFlaw, setFlaw } = useFlaw();
+      const loaded = deepCopyFromRaw(sampleFlawFull as ZodFlawType);
+      loaded.labels = [];
+      setFlaw(loaded);
+      const model = mountFlawModel();
+      const { labels, newLabels } = useFlawLabels();
+      const mine = { name: 'first', type: FlawLabelTypeEnum.CONTEXT_BASED, state: 'REQ' as const };
+      const server = { ...mine, uuid: 'server-uuid', state: 'NEW' as const };
+      const saved = { ...mine, uuid: server.uuid };
+      labels.value.first = mine;
+      newLabels.value.add('first');
+      vi.mocked(createLabel).mockRejectedValueOnce({
+        response: { status: 400, data: { name: ['Label first already exists.'] } },
+      });
+      vi.mocked(getFlaw).mockResolvedValue({ ...loaded, labels: [server] });
+      await model.updateFlaw();
+      await flushPromises();
+      vi.mocked(updateLabel).mockResolvedValueOnce({ data: saved, response: {} as Response });
+      await model.confirmCollisionDialog({ 'first.create': 'mine' });
+      expect(flaw.value.labels).toEqual([saved]);
+      expect(initialFlaw.value.labels).toEqual([saved]);
+      expect(labels.value.first).toEqual(saved);
+    });
+
+    it('keeps a recreated label after a confirmed deletion and another resolution failure', async () => {
+      const { flaw, setFlaw } = useFlaw();
+      const loaded = deepCopyFromRaw(sampleFlawFull as ZodFlawType);
+      const first = { name: 'first', type: FlawLabelTypeEnum.CONTEXT_BASED, uuid: 'old-uuid', state: 'NEW' as const };
+      const second = { ...first, name: 'second', uuid: 'second-uuid' };
+      loaded.labels = [first, second];
+      setFlaw(loaded);
+      const model = mountFlawModel();
+      const { deletedLabels, labels, updatedLabels } = useFlawLabels(loaded.labels);
+      labels.value.second = { ...second, state: 'REQ' };
+      updatedLabels.value.add('second');
+      deletedLabels.value.add('first');
+      vi.mocked(deleteLabel).mockRejectedValueOnce({ response: { status: 409 } });
+      vi.mocked(updateLabel).mockRejectedValueOnce({ response: { status: 409 } });
+      const remoteSecond = { ...second, state: 'DONE' as const };
+      vi.mocked(getFlaw).mockResolvedValue({ ...loaded, labels: [first, remoteSecond] });
+      await model.updateFlaw();
+      await flushPromises();
+      // The first conflict is the update, so let it succeed and fail the subsequent delete.
+      vi.mocked(updateLabel).mockReset();
+      vi.mocked(updateLabel).mockResolvedValue({ data: remoteSecond, response: {} as Response });
+      vi.mocked(deleteLabel).mockReset();
+      vi.mocked(deleteLabel).mockRejectedValueOnce(new Error('network'));
+      vi.mocked(getFlaw).mockReset();
+      vi.mocked(getFlaw).mockResolvedValue({ ...loaded, labels: [first, remoteSecond] });
+      await model.confirmCollisionDialog({ 'first.delete': 'mine', 'second.state': 'mine' });
+      expect(model.collisionConflicts.value.map(item => item.id)).toEqual(['first.delete']);
+
+      const replacement = { ...first, uuid: 'new-uuid' };
+      vi.mocked(getFlaw).mockReset();
+      vi.mocked(getFlaw).mockResolvedValueOnce({ ...loaded, labels: [first, remoteSecond] })
+        .mockResolvedValueOnce({ ...loaded, labels: [replacement, remoteSecond] });
+      await model.confirmCollisionDialog({ 'first.delete': 'mine' });
+      expect(model.collisionConflicts.value).toEqual([]);
+      expect(flaw.value.labels).toEqual([replacement, remoteSecond]);
+    });
+
+    it('does not cancel a Mine write through the model while saving', async () => {
+      const { setFlaw } = useFlaw();
+      const loaded = deepCopyFromRaw(sampleFlawFull as ZodFlawType);
+      loaded.labels = [];
+      setFlaw(loaded);
+      const model = mountFlawModel();
+      const { labels, newLabels } = useFlawLabels();
+      const mine = { name: 'first', type: FlawLabelTypeEnum.CONTEXT_BASED, state: 'REQ' as const };
+      const server = { ...mine, uuid: 'server-uuid', state: 'NEW' as const };
+      labels.value.first = mine;
+      newLabels.value.add('first');
+      vi.mocked(createLabel).mockRejectedValueOnce({
+        response: { status: 400, data: { name: ['Label first already exists.'] } },
+      });
+      vi.mocked(getFlaw).mockResolvedValue({ ...loaded, labels: [server] });
+      await model.updateFlaw();
+      await flushPromises();
+
+      let finishWrite!: (result: Awaited<ReturnType<typeof updateLabel>>) => void;
+      vi.mocked(updateLabel).mockImplementationOnce(() => new Promise((resolve) => { finishWrite = resolve; }));
+      const confirmation = model.confirmCollisionDialog({ 'first.create': 'mine' });
+      await flushPromises();
+      model.cancelCollisionDialog();
+      expect(model.showCollisionDialog.value).toBe(true);
+      finishWrite({ data: { ...mine, uuid: server.uuid }, response: {} as Response });
+      await confirmation;
+      expect(labels.value.first).toEqual({ ...mine, uuid: server.uuid });
+    });
+
+    it('opens a collision dialog for duplicate creation after a flaw save', async () => {
+      const { flaw, setFlaw } = useFlaw();
+      const loaded = deepCopyFromRaw(sampleFlawFull as ZodFlawType);
+      loaded.labels = [];
+      setFlaw(loaded);
+      const model = mountFlawModel();
+      const { labels, newLabels } = useFlawLabels();
+      const pending = {
+        name: 'kscope-in',
+        type: FlawLabelTypeEnum.CONTEXT_BASED,
+        state: 'NEW' as const,
+        contributor: 'mine@local.invalid',
+      };
+      labels.value[pending.name] = pending;
+      newLabels.value.add(pending.name);
+      flaw.value.cve_description = 'Changed description';
+      vi.mocked(putFlaw).mockResolvedValueOnce({ ...loaded, cve_description: 'Changed description' });
+      vi.mocked(createLabel).mockRejectedValueOnce({
+        response: { status: 400, data: { name: ['Label \'kscope-in\' already exists.'] } },
+      });
+      vi.mocked(getFlaw).mockResolvedValue({ ...loaded, labels: [{ ...pending, uuid: 'server-label' }] });
+
+      await model.updateFlaw();
+      await flushPromises();
+
+      expect(model.showCollisionDialog.value).toBe(true);
+      expect(model.collisionConflicts.value).toEqual([expect.objectContaining({ id: 'kscope-in.create' })]);
+      expect(flaw.value.uuid).toBe(loaded.uuid);
+      expect(flaw.value.cve_description).toBe('Changed description');
+      expect(newLabels.value.has(pending.name)).toBe(true);
+    });
+
+    it('does not show flaw choices until label choices are resolved', async () => {
+      const { flaw, setFlaw } = useFlaw();
+      const loaded = deepCopyFromRaw(sampleFlawFull as ZodFlawType);
+      loaded.labels = [];
+      setFlaw(loaded);
+      const model = mountFlawModel();
+      const { labels, newLabels } = useFlawLabels();
+      const mine = { name: 'kscope-in', type: FlawLabelTypeEnum.CONTEXT_BASED, state: 'NEW' as const };
+      const server = { ...mine, uuid: 'server-label' };
+      labels.value[mine.name] = mine;
+      newLabels.value.add(mine.name);
+      vi.mocked(createLabel).mockRejectedValueOnce({
+        response: { status: 400, data: { name: ['Label \'kscope-in\' already exists.'] } },
+      });
+      vi.mocked(getFlaw).mockResolvedValue({ ...loaded, labels: [server] });
+      await model.updateFlaw();
+      await flushPromises();
+      flaw.value.title = 'Mine';
+      vi.mocked(putFlaw).mockRejectedValueOnce({ response: { status: 409 } });
+      vi.mocked(getFlaw).mockResolvedValue({ ...loaded, title: 'Theirs', labels: [server] });
+      await model.updateFlaw();
+      await flushPromises();
+
+      expect(model.collisionConflicts.value.map(item => item.id)).toEqual(['kscope-in.create']);
+      await model.confirmCollisionDialog({ 'kscope-in.create': 'server' });
+      expect(model.collisionConflicts.value.map(item => item.id)).toContain('title');
+      expect(flaw.value.title).toBe('Mine');
+      expect(useFlaw().initialFlaw.value.title).toBe('altered');
+    });
+
+    it('preserves another pending label when a collision is resolved', async () => {
+      const { flaw, setFlaw } = useFlaw();
+      const loaded = deepCopyFromRaw(sampleFlawFull as ZodFlawType);
+      loaded.labels = [{
+        name: 'existing',
+        uuid: 'label-1',
+        type: FlawLabelTypeEnum.CONTEXT_BASED,
+        contributor: 'original',
+        state: 'NEW',
+      }];
+      setFlaw(loaded);
+      const model = mountFlawModel();
+      labelsTable = mount(defineComponent({
+        setup() {
+          return () => h(FlawLabelsTable, {
+            'modelValue': flaw.value.labels!,
+            'onUpdate:modelValue': (value: NonNullable<ZodFlawType['labels']>) => { flaw.value.labels = value; },
+          });
+        },
+      }));
+      const { labels, newLabels, updatedLabels } = useFlawLabels();
+      labels.value.existing = { ...loaded.labels[0], contributor: 'mine' };
+      updatedLabels.value.add('existing');
+      const pending = { name: 'later', type: FlawLabelTypeEnum.CONTEXT_BASED, state: 'NEW' as const };
+      labels.value.later = pending;
+      newLabels.value.add('later');
+      const serverLabel = { ...loaded.labels[0], contributor: 'theirs' };
+      vi.mocked(updateLabel).mockRejectedValueOnce({ response: { status: 409 } });
+      vi.mocked(createLabel).mockRejectedValueOnce(new Error('network'));
+      vi.mocked(getFlaw).mockResolvedValue({ ...loaded, labels: [serverLabel] });
+
+      await model.updateFlaw();
+      await flushPromises();
+      expect(model.collisionConflicts.value.map(item => item.id)).toEqual(['existing.contributor']);
+      await model.confirmCollisionDialog({ 'existing.contributor': 'server' });
+
+      expect(model.showCollisionDialog.value).toBe(false);
+      expect(newLabels.value.has('later')).toBe(true);
+      expect(labels.value.later).toEqual(pending);
+      expect(flaw.value.labels).toEqual([serverLabel]);
+      expect(useFlaw().initialFlaw.value.labels).toEqual([serverLabel]);
+      await nextTick();
+      expect(newLabels.value.has('later')).toBe(true);
+      expect(labelsTable!.text()).toContain('later');
+      expect(labelsTable!.find('tr.new').text()).toContain('later');
+    });
+
+    it('keeps an accepted label and an unrelated queued edit if the final refresh fails', async () => {
+      const { flaw, initialFlaw, setFlaw } = useFlaw();
+      const loaded = deepCopyFromRaw(sampleFlawFull as ZodFlawType);
+      loaded.labels = [];
+      setFlaw(loaded);
+      const model = mountFlawModel();
+      labelsTable = mount(defineComponent({
+        setup() {
+          return () => h(FlawLabelsTable, {
+            'modelValue': flaw.value.labels!,
+            'onUpdate:modelValue': (value: NonNullable<ZodFlawType['labels']>) => { flaw.value.labels = value; },
+          });
+        },
+      }));
+      const { labels, newLabels, resolvedLabels } = useFlawLabels();
+      const pending = { name: 'new', type: FlawLabelTypeEnum.CONTEXT_BASED, state: 'NEW' as const };
+      labels.value.new = pending;
+      newLabels.value.add('new');
+      const server = { ...pending, uuid: 'server-label' };
+      vi.mocked(createLabel).mockRejectedValueOnce({
+        response: { status: 400, data: { name: ['Label already exists.'] } },
+      });
+      vi.mocked(getFlaw).mockResolvedValue({ ...loaded, labels: [server] });
+      await model.updateFlaw();
+      await flushPromises();
+      const later = { name: 'later', type: FlawLabelTypeEnum.CONTEXT_BASED, state: 'NEW' as const };
+      labels.value.later = later;
+      newLabels.value.add('later');
+      vi.mocked(getFlaw).mockResolvedValueOnce({ ...loaded, labels: [server] })
+        .mockRejectedValueOnce(new Error('refresh failed'));
+
+      await model.confirmCollisionDialog({ 'new.create': 'server' });
+      await nextTick();
+
+      expect(flaw.value.labels).toEqual([server]);
+      expect(initialFlaw.value.labels).toEqual([server]);
+      expect(resolvedLabels.value).toEqual({});
+      expect(newLabels.value.has('later')).toBe(true);
+      expect(labelsTable!.text()).toContain('later');
+    });
+
+    it('notifies when a label changes again during conflict resolution', async () => {
+      const { setFlaw } = useFlaw();
+      const loaded = deepCopyFromRaw(sampleFlawFull as ZodFlawType);
+      loaded.labels = [];
+      setFlaw(loaded);
+      const model = mountFlawModel();
+      const { labels, newLabels } = useFlawLabels();
+      const pending = { name: 'kscope-in', type: FlawLabelTypeEnum.CONTEXT_BASED, state: 'NEW' as const };
+      labels.value[pending.name] = pending;
+      newLabels.value.add(pending.name);
+      const serverLabel = { ...pending, uuid: 'server-label' };
+      vi.mocked(createLabel).mockRejectedValueOnce({
+        response: { status: 400, data: { name: ['Label \'kscope-in\' already exists.'] } },
+      });
+      vi.mocked(getFlaw).mockResolvedValue({ ...loaded, labels: [serverLabel] });
+      await model.updateFlaw();
+      await flushPromises();
+      vi.mocked(getFlaw).mockResolvedValue({ ...loaded, labels: [{ ...serverLabel, contributor: 'changed' }] });
+
+      await model.confirmCollisionDialog({ 'kscope-in.create': 'mine' });
+
+      expect(model.showCollisionDialog.value).toBe(true);
+      expect(newLabels.value.has(pending.name)).toBe(true);
+      expect(model.collisionConflicts.value[0].server).toContain('Contributor: changed');
+      expect(useToastStore().addToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'Label changed again' }));
+      expect(createLabel).toHaveBeenCalledTimes(1);
+    });
+
+    it('warns when a conflicting create changes to a different label type', async () => {
+      const { setFlaw } = useFlaw();
+      const loaded = deepCopyFromRaw(sampleFlawFull as ZodFlawType);
+      loaded.labels = [];
+      setFlaw(loaded);
+      const model = mountFlawModel();
+      const { labels, newLabels } = useFlawLabels();
+      const pending = { name: 'kscope-in', type: FlawLabelTypeEnum.CONTEXT_BASED, state: 'NEW' as const };
+      labels.value[pending.name] = pending;
+      newLabels.value.add(pending.name);
+      const server = { ...pending, uuid: 'server-label' };
+      const alias = { name: pending.name, type: FlawLabelTypeEnum.ALIAS, uuid: 'alias-label' };
+      vi.mocked(createLabel).mockRejectedValueOnce({
+        response: { status: 400, data: { name: ['Label \'kscope-in\' already exists.'] } },
+      });
+      vi.mocked(getFlaw).mockResolvedValue({ ...loaded, labels: [server] });
+      await model.updateFlaw();
+      await flushPromises();
+      vi.mocked(getFlaw).mockResolvedValue({ ...loaded, labels: [alias] });
+      await model.confirmCollisionDialog({ 'kscope-in.create': 'mine' });
+      vi.mocked(useToastStore().addToast).mockClear();
+      await model.confirmCollisionDialog({ 'kscope-in.create': 'mine' });
+
+      expect(model.showCollisionDialog.value).toBe(true);
+      expect(useToastStore().addToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'Label type changed' }));
+    });
+
+    it('warns when a label conflict cannot be resolved', async () => {
+      const { setFlaw } = useFlaw();
+      const loaded = deepCopyFromRaw(sampleFlawFull as ZodFlawType);
+      loaded.labels = [];
+      setFlaw(loaded);
+      const model = mountFlawModel();
+      const { labels, newLabels } = useFlawLabels();
+      const pending = { name: 'kscope-in', type: FlawLabelTypeEnum.CONTEXT_BASED, state: 'NEW' as const };
+      labels.value[pending.name] = pending;
+      newLabels.value.add(pending.name);
+      const server = { ...pending, uuid: 'server-label' };
+      vi.mocked(createLabel).mockRejectedValueOnce({
+        response: { status: 400, data: { name: ['Label \'kscope-in\' already exists.'] } },
+      });
+      vi.mocked(getFlaw).mockResolvedValue({ ...loaded, labels: [server] });
+      await model.updateFlaw();
+      await flushPromises();
+      vi.mocked(useToastStore().addToast).mockClear();
+      vi.mocked(updateLabel).mockRejectedValueOnce(new Error('network'));
+
+      await model.confirmCollisionDialog({ 'kscope-in.create': 'mine' });
+
+      expect(model.showCollisionDialog.value).toBe(true);
+      expect(useToastStore().addToast).toHaveBeenCalledWith(expect.objectContaining({
+        title: 'Could not resolve label conflict',
+      }));
+    });
+
+    it('discards a label-resolution refresh after navigation', async () => {
+      const { flaw, setFlaw } = useFlaw();
+      const loaded = deepCopyFromRaw(sampleFlawFull as ZodFlawType);
+      loaded.labels = [];
+      setFlaw(loaded);
+      const model = mountFlawModel();
+      const { labels, newLabels } = useFlawLabels();
+      const pending = { name: 'kscope-in', type: FlawLabelTypeEnum.CONTEXT_BASED, state: 'NEW' as const };
+      labels.value[pending.name] = pending;
+      newLabels.value.add(pending.name);
+      const server = { ...pending, uuid: 'server-label' };
+      vi.mocked(createLabel).mockRejectedValueOnce({
+        response: { status: 400, data: { name: ['Label \'kscope-in\' already exists.'] } },
+      });
+      vi.mocked(getFlaw).mockResolvedValue({ ...loaded, labels: [server] });
+      await model.updateFlaw();
+      await flushPromises();
+      vi.mocked(getFlaw).mockResolvedValueOnce({ ...loaded, labels: [server] });
+      vi.mocked(getFlaw).mockImplementationOnce(async () => {
+        setFlaw({ ...loaded, uuid: 'another-flaw', labels: [] });
+        return { ...loaded, labels: [server] };
+      });
+
+      await model.confirmCollisionDialog({ 'kscope-in.create': 'server' });
+      expect(flaw.value.uuid).toBe('another-flaw');
+      expect(flaw.value.labels).toEqual([]);
+    });
+
+    it('adopts server labels after a flaw-only save when no label edits are queued', async () => {
+      const { flaw, setFlaw } = useFlaw();
+      const loaded = deepCopyFromRaw(sampleFlawFull as ZodFlawType);
+      loaded.labels = [];
+      setFlaw(loaded);
+      const server = { name: 'remote', uuid: 'server-label', type: FlawLabelTypeEnum.ALIAS };
+      vi.mocked(putFlaw).mockResolvedValue({ ...loaded, title: 'Changed', labels: [server] });
+      flaw.value.title = 'Changed';
+
+      await mountFlawModel().updateFlaw();
+
+      expect(flaw.value.labels).toEqual([server]);
     });
 
     it('should prevent saving if CVSS scores are invalid', async () => {

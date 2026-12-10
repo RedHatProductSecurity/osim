@@ -30,7 +30,7 @@ import {
   type CollisionChoice,
   type FlawRebaseField,
 } from '@/utils/flawRebase';
-import { deepCopyFromRaw, mergeBy } from '@/utils/helpers';
+import { deepCopyFromRaw, jsonEquals, mergeBy } from '@/utils/helpers';
 import {
   flawSources,
   flawImpacts,
@@ -54,6 +54,20 @@ const FieldToFeatureName: Record<string, string> = {
   mitigation: 'suggest-mitigation',
 };
 
+function labelValue(value: unknown) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return formatCollisionValue(value);
+  const label = value as Record<string, unknown>;
+  return [
+    ['Name', label.name],
+    ['Type', label.type === 'context_based' ? 'Context-based' : label.type],
+    ['State', label.state],
+    ['Contributor', label.contributor],
+    ['Relevant', label.relevant],
+    ['Reason', label.reason],
+  ].filter(([, field]) => field !== undefined && field !== null)
+    .map(([name, field]) => `${name}: ${formatCollisionValue(field)}`).join('\n');
+}
+
 export function useFlawModel() {
   const {
     acceptSavedAffects,
@@ -63,6 +77,7 @@ export function useFlawModel() {
     isFlawUpdated,
     setFlaw,
     setLateFlawField,
+    syncSavedLabels,
   } = useFlaw();
   const isSaving = ref(false);
   const { addToast } = useToastStore();
@@ -154,7 +169,11 @@ export function useFlawModel() {
     state: { currentAffects, pendingAffectConflict, removedAffects, wereAffectsEditedOrAdded },
   } = useAffectsModel();
 
-  const { areLabelsUpdated, updateLabels } = useFlawLabels();
+  const {
+    areLabelsUpdated, beforeWrites, cancelLabelConflict, labelConflicts, labelLockEditor,
+    labelLockFlawUuid, labelLockOperation, resolvedDeletedUuids, resolvedLabels, resolvedWrites,
+    resolveLabelConflict, savingLabels, syncResolvedLabels, updateLabels,
+  } = useFlawLabels();
 
   const router = useRouter();
   const { saveDraftFlaw } = useDraftFlawStore();
@@ -285,21 +304,31 @@ export function useFlawModel() {
   }
 
   const showCollisionDialog = computed(() => pendingFlawConflict.value !== null
-    || (pendingAffectConflict.value?.conflicts.length ?? 0) > 0);
+    || (pendingAffectConflict.value?.conflicts.length ?? 0) > 0 || labelConflicts.value.length > 0);
 
-  const collisionConflicts = computed(() => [
-    ...(pendingFlawConflict.value?.conflicts ?? []).map(conflict => ({
-      id: conflict.field,
-      label: flawRebaseFieldLabel(conflict.field),
-      mine: formatCollisionValue(conflict.mine),
-      server: formatCollisionValue(conflict.server),
-    })),
-    ...groupAffectConflicts(pendingAffectConflict.value?.conflicts ?? []),
-  ]);
+  const collisionConflicts = computed(() => labelConflicts.value.length
+    ? labelConflicts.value.map(conflict => ({
+      id: `${conflict.name}.${conflict.field}`,
+      label: `Label ${conflict.name} (${conflict.field})`,
+      mine: labelValue(conflict.mine),
+      server: labelValue(conflict.server),
+    }))
+    : [
+        ...(pendingFlawConflict.value?.conflicts ?? []).map(conflict => ({
+          id: conflict.field,
+          label: flawRebaseFieldLabel(conflict.field),
+          mine: formatCollisionValue(conflict.mine),
+          server: formatCollisionValue(conflict.server),
+        })),
+        ...groupAffectConflicts(pendingAffectConflict.value?.conflicts ?? []),
+      ]);
 
   function cancelCollisionDialog() {
+    if (isSaving.value) return;
+    if (Object.keys(resolvedLabels.value).length) applyConfirmedLabels();
     pendingFlawConflict.value = null;
     pendingAffectConflict.value = null;
+    cancelLabelConflict();
   }
 
   function finishConfirmedAffects(deleteFailed: boolean, savedAffects: ZodAffectType[], saveFailed: boolean) {
@@ -313,8 +342,105 @@ export function useFlawModel() {
     initializeAffects(flaw.value.affects);
   }
 
+  function applyConfirmedLabels() {
+    const accepted = resolvedLabels.value;
+    const merged = [...(flaw.value.labels ?? []).filter(label => !(label.name in accepted)
+      && !resolvedDeletedUuids.value.has(label.uuid ?? '')),
+    ...Object.values(accepted).filter((label): label is NonNullable<typeof label> => label !== undefined)];
+    flaw.value.labels?.splice(0, flaw.value.labels.length, ...merged);
+    syncSavedLabels(merged);
+    syncResolvedLabels(merged);
+    resolvedLabels.value = {};
+    resolvedDeletedUuids.value = new Set();
+    resolvedWrites.value = new Set();
+    beforeWrites.value = {};
+  }
+
+  function reconcileSavedLabels(updated: ZodFlawType) {
+    const accepted = resolvedLabels.value;
+    const retained = (updated.labels ?? []).filter(server => !resolvedDeletedUuids.value.has(server.uuid ?? ''));
+    const acceptedRows: NonNullable<ZodFlawType['labels']> = Object.values(accepted)
+      .filter((label): label is NonNullable<typeof label> => label !== undefined
+      && !retained.some(server => server.name === label.name && server.uuid !== label.uuid));
+    const newer = (label: NonNullable<ZodFlawType['labels']>[number]) => {
+      const baseline = beforeWrites.value[label.name];
+      if (!baseline || !resolvedWrites.value.has(label.name) || accepted[label.name]?.uuid !== label.uuid) {
+        return false;
+      }
+      const saved = accepted[label.name];
+      // Only the full pre-write row proves a stale read; other rows may be newer.
+      return !!saved && !jsonEquals(label, baseline) && !jsonEquals(label, saved);
+    };
+    const mergedLabels = [
+      ...retained.filter(label => !((label.name in accepted && !accepted[label.name])
+      && !(updated.labels ?? []).some(server => server.name === label.name
+      && server.uuid !== initialFlaw.value.labels?.find(previous => previous.name === label.name)?.uuid))
+      && (!resolvedWrites.value.has(label.name) || accepted[label.name]?.uuid !== label.uuid || newer(label)
+      || jsonEquals(label, accepted[label.name]))),
+      ...acceptedRows.filter(label => !retained.some(server => server.name === label.name)
+      || (resolvedWrites.value.has(label.name) && retained.some(server => server.uuid === label.uuid
+      && !newer(server) && !jsonEquals(server, label)))),
+    ];
+    if (areLabelsUpdated.value || pendingFlawConflict.value || pendingAffectConflict.value) {
+      if (!pendingFlawConflict.value) acceptServerFlaw(updated);
+      syncResolvedLabels(mergedLabels);
+      flaw.value.labels?.splice(0, flaw.value.labels.length, ...mergedLabels);
+      syncSavedLabels(mergedLabels);
+    } else {
+      setFlaw({ ...updated, affects: flaw.value.affects, labels: mergedLabels });
+      syncResolvedLabels(mergedLabels);
+    }
+    resolvedLabels.value = {};
+    resolvedDeletedUuids.value = new Set();
+    resolvedWrites.value = new Set();
+    beforeWrites.value = {};
+  }
+
   async function confirmCollisionDialog(choices: Record<string, CollisionChoice>) {
     if (isSaving.value) return;
+    if (labelConflicts.value.length) {
+      isSaving.value = true;
+      savingLabels.value = true;
+      try {
+        const result = await resolveLabelConflict(choices);
+        if (result === 'changed') {
+          addToast({
+            title: 'Label changed again',
+            body: 'The label changed again. Review the latest value and choose a resolution again.',
+            css: 'warning',
+          });
+        } else if (result === 'type-mismatch') {
+          addToast({
+            title: 'Label type changed',
+            body: 'A label with this name has a different type. Cancel the resolution and reload to review it.',
+            css: 'warning',
+          });
+        } else if (!result) {
+          addToast({
+            title: 'Could not resolve label conflict',
+            body: 'The conflict is still open. Review your choices and try again.',
+            css: 'warning',
+          });
+        } else {
+          const flawUuid = flaw.value.uuid;
+          const editorLabels = useFlawLabels().labels.value;
+          const updated = await getFlaw(flawUuid, true);
+          if (flaw.value.uuid === flawUuid && useFlawLabels().labels.value === editorLabels) {
+            reconcileSavedLabels(updated);
+          }
+        }
+      } catch (error) {
+        // The resolution may already have committed; keep its accepted rows in the saved baseline.
+        if (!labelConflicts.value.length && Object.keys(resolvedLabels.value).length) {
+          applyConfirmedLabels();
+        }
+        createCatchHandler('Could not refresh Flaw', false)(error);
+      } finally {
+        savingLabels.value = false;
+        isSaving.value = false;
+      }
+      return;
+    }
     const pending = pendingFlawConflict.value;
     const affectPending = pendingAffectConflict.value;
     const hasAffectConflict = (affectPending?.conflicts.length ?? 0) > 0;
@@ -385,6 +511,8 @@ export function useFlawModel() {
     const { execute } = useNetworkQueue();
     const queue: (() => Promise<any>)[] = [];
     const afterSuccessQueue: (() => void)[] = [];
+    const lockOperation = Symbol('label save');
+    let ownsLabelLock = false;
 
     isSaving.value = true;
     const validatedFlaw = validate();
@@ -441,12 +569,16 @@ export function useFlawModel() {
           if (pendingFlawConflict.value) await stageAffectConflicts();
           throw error;
         }
-        // Apply the new updated_dt with setFlaw after the queue. Writing it here remounts
-        // FlawEditView (keyed on updated_dt) and drops pending label edits before they save.
-        afterSuccessQueue.push(() => setFlaw({
-          ...response,
-          affects: flaw.value.affects,
-        }));
+        // Keep the local labels reference while edits or conflicts remain; the watcher resets them on replacement.
+        const editorLabels = useFlawLabels().labels.value;
+        afterSuccessQueue.push(() => {
+          if (flaw.value.uuid !== savingFlawUuid || useFlawLabels().labels.value !== editorLabels) return;
+          setFlaw({
+            ...response,
+            affects: flaw.value.affects,
+            ...(areLabelsUpdated.value || labelConflicts.value.length ? { labels: flaw.value.labels } : {}),
+          });
+        });
       },
       );
     }
@@ -510,16 +642,45 @@ export function useFlawModel() {
     if (areLabelsUpdated.value) {
       queue.push(async () => {
         guardFlaw();
+        const editorLabels = useFlawLabels().labels.value;
+        if (savingLabels.value && (labelLockFlawUuid.value === savingFlawUuid || !labelLockFlawUuid.value)
+          && (!labelLockEditor.value || labelLockEditor.value === editorLabels)) return;
+        savingLabels.value = true;
+        labelLockFlawUuid.value = savingFlawUuid;
+        labelLockOperation.value = lockOperation;
+        labelLockEditor.value = editorLabels;
+        ownsLabelLock = true;
         const { hasErrors } = await updateLabels();
-        // Re-fetch the full flaw so side-effects on the backend (e.g. classification.state
-        // changing to DONE when approved/rejected label is added) are reflected immediately.
-        const updatedFlaw = await getFlaw(flaw.value.uuid, true);
-        afterSuccessQueue.push(() => setFlaw({
-          ...updatedFlaw,
-          affects: flaw.value.affects,
-          // On partial failure, keep the local labels so unsaved/failed edits stay queued for retry
-          ...(hasErrors ? { labels: flaw.value.labels } : {}),
-        }));
+        if (flaw.value.uuid !== savingFlawUuid || useFlawLabels().labels.value !== editorLabels) return;
+        // Re-fetch the full flaw so backend side-effects (e.g. classification.state) are reflected.
+        let updatedFlaw: ZodFlawType;
+        try {
+          updatedFlaw = await getFlaw(savingFlawUuid, true);
+        } catch (error) {
+          if (flaw.value.uuid === savingFlawUuid && useFlawLabels().labels.value === editorLabels
+            && !labelConflicts.value.length && Object.keys(resolvedLabels.value).length) {
+            afterSuccessQueue.push(() => {
+              if (flaw.value.uuid !== savingFlawUuid || useFlawLabels().labels.value !== editorLabels) return;
+              applyConfirmedLabels();
+            });
+          }
+          throw error;
+        }
+        if (flaw.value.uuid !== savingFlawUuid || useFlawLabels().labels.value !== editorLabels) return;
+        // A label conflict is still awaiting a choice; replacing the flaw would reset the label editor.
+        if (!labelConflicts.value.length) afterSuccessQueue.push(() => {
+          if (flaw.value.uuid !== savingFlawUuid || useFlawLabels().labels.value !== editorLabels) return;
+          if (Object.keys(resolvedLabels.value).length) {
+            reconcileSavedLabels(updatedFlaw);
+          } else {
+            setFlaw({
+              ...updatedFlaw,
+              affects: flaw.value.affects,
+              // On partial failure, keep the local labels so unsaved/failed edits stay queued for retry
+              ...(hasErrors ? { labels: flaw.value.labels } : {}),
+            });
+          }
+        });
       });
     }
 
@@ -530,19 +691,26 @@ export function useFlawModel() {
       return result;
     } catch (error) {
       console.error('useFlawModel::updateFlaw() Error updating flaw:', error);
-      isSaving.value = false;
       return;
     } finally {
-      afterSaveSuccess(afterSuccessQueue);
+      try {
+        afterSaveSuccess(afterSuccessQueue);
+      } finally {
+        if (ownsLabelLock && labelLockOperation.value === lockOperation) {
+          savingLabels.value = false;
+          labelLockFlawUuid.value = undefined;
+          labelLockOperation.value = undefined;
+          labelLockEditor.value = undefined;
+        }
+      }
     }
   }
 
   async function afterSaveSuccess(queue?: (() => void)[]) {
-    isSaving.value = false;
-    if (!queue) return;
-    const promisedQueue = queue.map(fn => new Promise(fn));
-    for (const promise of promisedQueue) {
-      await promise;
+    try {
+      for (const fn of queue ?? []) fn();
+    } finally {
+      isSaving.value = false;
     }
   }
 
