@@ -149,6 +149,11 @@ const isStale = computed(() => {
   return current[siblingField] !== initial[siblingField];
 });
 
+const staleLabel = computed(() => {
+  const header = props.column.columnDef.header;
+  return typeof header === 'string' ? header : 'Module';
+});
+
 watch(currentAffects, () => {
   // Only update if not in edit mode to avoid losing user edits
   if (!editMode.value) {
@@ -169,7 +174,7 @@ watch(currentAffects, () => {
   <span
     v-if="!editMode"
     tabindex="0"
-    :title="isStale ? 'Module will be updated by OSIDB after saving' : tooltipValue"
+    :title="isStale ? `${staleLabel} will be updated by OSIDB after saving` : tooltipValue"
     :class="{ 'text-danger': hasError, 'text-muted': isStale }"
     @dblclick="toggleEditMode"
     @keyup.tab="toggleEditMode"
