@@ -353,7 +353,10 @@ export function useFlawAttributionsModel(flaw: Ref<ZodFlawType>, isSaving: Ref<b
     const accepted: ZodFlawReferenceType[] = [];
     try {
       while (unsaved.length > 0) {
-        if (flaw.value.uuid !== originUuid) {
+        // The baseline object is replaced on every flaw load: an identity
+        // change means the flaw was reloaded mid-save, even when the uuid is
+        // the same again, and the queued rows must not write against it.
+        if (flaw.value.uuid !== originUuid || initialFlaw.value !== originBaseline) {
           // The save is incomplete: reject instead of resolving so callers
           // cannot report an abandoned, partial save as a success.
           throw new Error('useFlawAttributionsModel::saveReferences() abandoned: the flaw changed during the save');
@@ -413,7 +416,10 @@ export function useFlawAttributionsModel(flaw: Ref<ZodFlawType>, isSaving: Ref<b
     const accepted: ZodFlawAcknowledgmentType[] = [];
     try {
       while (unsaved.length > 0) {
-        if (flaw.value.uuid !== originUuid) {
+        // The baseline object is replaced on every flaw load: an identity
+        // change means the flaw was reloaded mid-save, even when the uuid is
+        // the same again, and the queued rows must not write against it.
+        if (flaw.value.uuid !== originUuid || initialFlaw.value !== originBaseline) {
           // The save is incomplete: reject instead of resolving so callers
           // cannot report an abandoned, partial save as a success.
           throw new Error('useFlawAttributionsModel::saveAcknowledgments()'

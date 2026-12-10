@@ -6,7 +6,13 @@ import { flushPromises } from '@vue/test-utils';
 import { blankFlaw, useFlaw } from '@/composables/useFlaw';
 import { useFlawAttributionsModel } from '@/composables/useFlawAttributionsModel';
 
-import { getFlaw, postFlawAcknowledgment, postFlawReference, putFlawReference } from '@/services/FlawService';
+import {
+  getFlaw,
+  postFlawAcknowledgment,
+  postFlawReference,
+  putFlawAcknowledgment,
+  putFlawReference,
+} from '@/services/FlawService';
 import type { ZodFlawType, ZodFlawReferenceType } from '@/types/zodFlaw';
 
 vi.mock('@/services/FlawService');
@@ -397,6 +403,94 @@ describe('useFlawAttributionsModel', () => {
       expect.objectContaining({ uuid: 'ref-123', updated_dt: '2024-01-02T00:00:00Z' }),
     ]);
     expect(afterSaveSuccess).toHaveBeenCalledTimes(1);
+    expect(isSaving.value).toBe(false);
+  });
+
+  it('stops saving references when the same flaw is reopened mid-save', async () => {
+    const first: ZodFlawReferenceType = {
+      uuid: 'ref-123',
+      description: 'desc',
+      type: 'ARTICLE',
+      url: 'http://example.com/first',
+      embargoed: false,
+      updated_dt: '2024-01-01T00:00:00Z',
+      alerts: [] };
+    const second: ZodFlawReferenceType = {
+      uuid: 'ref-456',
+      description: 'desc',
+      type: 'ARTICLE',
+      url: 'http://example.com/second',
+      embargoed: false,
+      updated_dt: '2024-01-01T00:00:00Z',
+      alerts: [] };
+    flaw.value.references = [first, second];
+    let resolveFirstPut!: (response: unknown) => void;
+    vi.mocked(putFlawReference).mockImplementationOnce(() => new Promise((resolve) => {
+      resolveFirstPut = resolve;
+    }) as any);
+
+    const { saveReferences } = useFlawAttributionsModel(flaw, isSaving, afterSaveSuccess);
+    const saving = saveReferences([first, second]);
+    // The user leaves the flaw and reopens it before the first write lands:
+    // the fresh load keeps the uuid but replaces the baseline object.
+    setFlaw({ ...blankFlaw(), uuid: 'uuid-123', references: [], acknowledgments: [] } as ZodFlawType);
+    resolveFirstPut({ data: {} });
+
+    // The reopened form must not receive the rows queued from the old one.
+    await expect(saving).rejects.toThrow('the flaw changed during the save');
+    await flushPromises();
+
+    expect(putFlawReference).toHaveBeenCalledTimes(1);
+    expect(putFlawReference).toHaveBeenCalledWith(
+      'uuid-123',
+      'ref-123',
+      expect.objectContaining({ url: 'http://example.com/first' }),
+      { suppressConflictToast: true },
+    );
+    expect(getFlaw).not.toHaveBeenCalled();
+    expect(afterSaveSuccess).not.toHaveBeenCalled();
+    expect(isSaving.value).toBe(false);
+  });
+
+  it('stops saving acknowledgments when the same flaw is reopened mid-save', async () => {
+    const first = {
+      uuid: 'ack-123',
+      name: 'first name',
+      affiliation: 'affiliation',
+      from_upstream: false,
+      flaw: '',
+      embargoed: false,
+      created_dt: null,
+      updated_dt: '2024-01-01T00:00:00Z',
+      alerts: [] };
+    const second = {
+      uuid: 'ack-456',
+      name: 'second name',
+      affiliation: 'affiliation',
+      from_upstream: false,
+      flaw: '',
+      embargoed: false,
+      created_dt: null,
+      updated_dt: '2024-01-01T00:00:00Z',
+      alerts: [] };
+    flaw.value.acknowledgments = [first, second];
+    let resolveFirstPut!: (response: unknown) => void;
+    vi.mocked(putFlawAcknowledgment).mockImplementationOnce(() => new Promise((resolve) => {
+      resolveFirstPut = resolve;
+    }) as any);
+
+    const { saveAcknowledgments } = useFlawAttributionsModel(flaw, isSaving, afterSaveSuccess);
+    const saving = saveAcknowledgments([first, second]);
+    // The fresh load of the same flaw replaces the baseline object identity.
+    setFlaw({ ...blankFlaw(), uuid: 'uuid-123', references: [], acknowledgments: [] } as ZodFlawType);
+    resolveFirstPut({ data: {} });
+
+    await expect(saving).rejects.toThrow('the flaw changed during the save');
+    await flushPromises();
+
+    expect(putFlawAcknowledgment).toHaveBeenCalledTimes(1);
+    expect(getFlaw).not.toHaveBeenCalled();
+    expect(afterSaveSuccess).not.toHaveBeenCalled();
     expect(isSaving.value).toBe(false);
   });
 });

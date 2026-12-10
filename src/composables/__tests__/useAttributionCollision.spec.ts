@@ -16,6 +16,7 @@ import {
   deleteFlawReference,
   getFlaw,
   postFlawReference,
+  putFlawAcknowledgment,
   putFlawReference,
 } from '@/services/FlawService';
 
@@ -91,6 +92,27 @@ describe('useAttributionCollision', () => {
 
     await expect(model.saveReferences([edited, added])).rejects.toMatchObject({ response: { status: 409 } });
     return { model, edited, added, serverCopy };
+  }
+
+  /** Saves [A, B] where A's write 409s and the reload stages a conflict on B only. */
+  async function stageConflictOnSecondRow(serverA: ZodFlawReferenceType) {
+    const loadedA = reference();
+    const loadedB = reference({ uuid: 'ref-b', url: 'https://example.com/b' });
+    loadFlaw([loadedA, loadedB]);
+    const model = mountModel();
+    const editedA = reference({ url: 'https://example.com/a-edited' });
+    const editedB = reference({ uuid: 'ref-b', url: 'https://example.com/b-edited' });
+    flaw.value.references = [editedA, editedB];
+
+    // The stale concurrency token fails A's write, but the reload shows the
+    // server left A alone and instead edited ref-b, which the form also
+    // edited: the dialog shows B, not A.
+    vi.mocked(putFlawReference).mockRejectedValueOnce({ response: { status: 409 } });
+    const serverB = reference({ uuid: 'ref-b', url: 'https://example.com/b-server', updated_dt: '2024-06-01T00:00:00Z' });
+    vi.mocked(getFlaw).mockResolvedValueOnce(serverFlaw({ references: [serverA, serverB], acknowledgments: [] }));
+
+    await expect(model.saveReferences([editedA, editedB])).rejects.toMatchObject({ response: { status: 409 } });
+    return { editedA, editedB, model, serverB };
   }
 
   beforeEach(() => {
@@ -649,6 +671,61 @@ describe('useAttributionCollision', () => {
     expect(isSaving.value).toBe(false);
   });
 
+  it('drops a post-save integration read that a same-flaw reopen outlived', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    loadFlaw([reference()]);
+    const model = mountModel();
+    let resolveGet!: (serverFlaw: ZodFlawType) => void;
+    vi.mocked(getFlaw).mockImplementationOnce(() => new Promise<ZodFlawType>((resolve) => {
+      resolveGet = resolve;
+    }) as any);
+
+    const integrating = model.integrateServerAttributions();
+    // The user leaves the flaw and comes back before the response lands: the
+    // reopened form keeps the same uuid but a fresh load replaced its
+    // baseline object.
+    setFlaw(serverFlaw({ references: [reference()], acknowledgments: [] }));
+    resolveGet(serverFlaw({
+      references: [reference({ url: 'https://example.com/a-server', updated_dt: '2024-06-01T00:00:00Z' })],
+      acknowledgments: [],
+    }));
+
+    await integrating;
+    await flushPromises();
+
+    // The stale snapshot never merged: the reloaded form keeps its freshly
+    // loaded row and baseline, with no adoption toast.
+    expect(flaw.value.uuid).toBe('flaw-1');
+    expect(flaw.value.references).toEqual([reference()]);
+    expect(initialFlaw.value.references).toEqual([reference()]);
+    expect(mockAddToast).not.toHaveBeenCalled();
+  });
+
+  it('drops a post-save integration read that navigation to another flaw outlived', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    loadFlaw([reference()]);
+    const model = mountModel();
+    let resolveGet!: (serverFlaw: ZodFlawType) => void;
+    vi.mocked(getFlaw).mockImplementationOnce(() => new Promise<ZodFlawType>((resolve) => {
+      resolveGet = resolve;
+    }) as any);
+
+    const integrating = model.integrateServerAttributions();
+    // The user opens another flaw before the response lands.
+    setFlaw({ ...serverFlaw({ references: [], acknowledgments: [] }), uuid: 'flaw-2' });
+    resolveGet(serverFlaw({
+      references: [reference({ url: 'https://example.com/a-fresher', updated_dt: '2024-06-01T00:00:00Z' })],
+      acknowledgments: [],
+    }));
+
+    await integrating;
+    await flushPromises();
+
+    expect(flaw.value.uuid).toBe('flaw-2');
+    expect(flaw.value.references).toEqual([]);
+    expect(mockAddToast).not.toHaveBeenCalled();
+  });
+
   it('folds server additions, updates, and removals into the model and baselines them', () => {
     loadFlaw(
       [reference(), reference({ uuid: 'ref-b', url: 'https://example.com/b' })],
@@ -942,6 +1019,140 @@ describe('useAttributionCollision', () => {
     expect(putFlawReference).toHaveBeenCalledTimes(2);
     expect(model.pendingAttributionConflict.value).toBeNull();
     expect(flaw.value.references).toEqual([finalA, serverB, finalC]);
+  });
+
+  it('keeps the failed row queued as residual when the dialog shows another row', async () => {
+    const { model } = await stageConflictOnSecondRow(reference({ updated_dt: '2024-06-01T00:00:00Z' }));
+
+    expect(model.pendingAttributionConflict.value?.references?.conflicts).toEqual([
+      expect.objectContaining({ kind: 'reference', uuid: 'ref-b' }),
+    ]);
+    // A's edit is still unwritten work the confirmation must finish; the row
+    // the dialog settles owns itself and must not queue.
+    expect(model.pendingAttributionConflict.value?.residual.references.map(item => item.uuid))
+      .toEqual(['ref-a']);
+  });
+
+  it('writes the failed row the dialog did not settle after confirming', async () => {
+    const { model } = await stageConflictOnSecondRow(reference({ updated_dt: '2024-06-01T00:00:00Z' }));
+
+    vi.mocked(putFlawReference).mockClear();
+    vi.mocked(putFlawReference)
+      .mockResolvedValueOnce({ data: {} } as any) // ref-b, the confirmation write
+      .mockResolvedValueOnce({ data: {} } as any); // ref-a, the resumed write
+    const finalA = reference({ url: 'https://example.com/a-edited', updated_dt: '2024-06-02T00:00:00Z' });
+    const finalB = reference({ uuid: 'ref-b', url: 'https://example.com/b-edited', updated_dt: '2024-06-02T00:00:00Z' });
+    vi.mocked(getFlaw).mockResolvedValue(serverFlaw({ references: [finalA, finalB], acknowledgments: [] }));
+
+    await model.applyAttributionResolution({ 'reference:ref-b': 'mine' });
+    await flushPromises();
+
+    // The kept dialog row is saved with the server concurrency token...
+    expect(putFlawReference).toHaveBeenCalledWith(
+      'flaw-1',
+      'ref-b',
+      expect.objectContaining({ url: 'https://example.com/b-edited', updated_dt: '2024-06-01T00:00:00Z' }),
+      undefined,
+    );
+    // ...and the failed row the dialog never settled is written by the resumed
+    // save with its live values, stamped with the server token.
+    expect(putFlawReference).toHaveBeenCalledWith(
+      'flaw-1',
+      'ref-a',
+      expect.objectContaining({ url: 'https://example.com/a-edited', updated_dt: '2024-06-01T00:00:00Z' }),
+      { suppressConflictToast: true },
+    );
+    expect(vi.mocked(putFlawReference).mock.calls.map(call => call[1])).toEqual(['ref-b', 'ref-a']);
+    expect(model.pendingAttributionConflict.value).toBeNull();
+    expect(flaw.value.references).toEqual([finalA, finalB]);
+    expect(initialFlaw.value.references).toEqual([finalA, finalB]);
+    expect(isSaving.value).toBe(false);
+  });
+
+  it('skips the residual write for a failed row that already converged with the server', async () => {
+    // The server already holds the values the user wrote for A, so confirming
+    // the dialog on B must not replay A's write.
+    const serverA = reference({ url: 'https://example.com/a-edited', updated_dt: '2024-06-01T00:00:00Z' });
+    const { model } = await stageConflictOnSecondRow(serverA);
+
+    vi.mocked(putFlawReference).mockClear();
+    vi.mocked(putFlawReference).mockResolvedValueOnce({ data: {} } as any); // ref-b, the confirmation write
+    vi.mocked(getFlaw).mockResolvedValue(serverFlaw({
+      references: [serverA, reference({ uuid: 'ref-b', url: 'https://example.com/b-server', updated_dt: '2024-06-01T00:00:00Z' })],
+      acknowledgments: [],
+    }));
+
+    await model.applyAttributionResolution({ 'reference:ref-b': 'mine' });
+    await flushPromises();
+
+    expect(putFlawReference).toHaveBeenCalledTimes(1);
+    expect(putFlawReference).toHaveBeenCalledWith(
+      'flaw-1',
+      'ref-b',
+      expect.objectContaining({ url: 'https://example.com/b-edited', updated_dt: '2024-06-01T00:00:00Z' }),
+      undefined,
+    );
+    expect(vi.mocked(putFlawReference).mock.calls.filter(call => call[1] === 'ref-a')).toHaveLength(0);
+    // The converged row sits in the form as the server copy it adopted.
+    expect(flaw.value.references[0]).toEqual(serverA);
+    expect(flaw.value.references[1]).toMatchObject({ uuid: 'ref-b', url: 'https://example.com/b-edited' });
+    expect(model.pendingAttributionConflict.value).toBeNull();
+  });
+
+  it('queues and writes the failed acknowledgment the dialog did not settle', async () => {
+    const loadedA = acknowledgment();
+    const loadedB = acknowledgment({ uuid: 'ack-2', name: 'second name' });
+    loadFlaw([], [loadedA, loadedB]);
+    const model = mountModel();
+    const editedA = acknowledgment({ name: 'edited name' });
+    const editedB = acknowledgment({ uuid: 'ack-2', name: 'edited second name' });
+    flaw.value.acknowledgments = [editedA, editedB];
+
+    // The stale concurrency token fails A's write, but the reload shows the
+    // server edited only the acknowledgment the form also edited.
+    vi.mocked(putFlawAcknowledgment).mockRejectedValueOnce({ response: { status: 409 } });
+    const serverA = acknowledgment({ updated_dt: '2024-06-01T00:00:00Z' });
+    const serverB = acknowledgment({ uuid: 'ack-2', name: 'server second name', updated_dt: '2024-06-01T00:00:00Z' });
+    vi.mocked(getFlaw).mockResolvedValueOnce(serverFlaw({ references: [], acknowledgments: [serverA, serverB] }));
+
+    await expect(model.saveAcknowledgments([editedA, editedB])).rejects.toMatchObject({ response: { status: 409 } });
+    expect(model.pendingAttributionConflict.value?.references).toBeNull();
+    expect(model.pendingAttributionConflict.value?.residual.acknowledgments.map(item => item.uuid))
+      .toEqual(['ack-1']);
+    expect(model.pendingAttributionConflict.value?.acknowledgments?.conflicts).toEqual([
+      expect.objectContaining({ kind: 'acknowledgment', uuid: 'ack-2' }),
+    ]);
+
+    vi.mocked(putFlawAcknowledgment).mockClear();
+    vi.mocked(putFlawAcknowledgment).mockResolvedValue({ data: {} } as any);
+    vi.mocked(getFlaw).mockResolvedValue(serverFlaw({
+      references: [],
+      acknowledgments: [
+        acknowledgment({ name: 'edited name', updated_dt: '2024-06-02T00:00:00Z' }),
+        acknowledgment({ uuid: 'ack-2', name: 'edited second name', updated_dt: '2024-06-02T00:00:00Z' }),
+      ],
+    }));
+
+    await model.applyAttributionResolution({ 'acknowledgment:ack-2': 'mine' });
+    await flushPromises();
+
+    expect(putFlawAcknowledgment).toHaveBeenCalledWith(
+      'flaw-1',
+      'ack-2',
+      expect.objectContaining({ name: 'edited second name', updated_dt: '2024-06-01T00:00:00Z' }),
+      undefined,
+    );
+    expect(putFlawAcknowledgment).toHaveBeenCalledWith(
+      'flaw-1',
+      'ack-1',
+      expect.objectContaining({ name: 'edited name', updated_dt: '2024-06-01T00:00:00Z' }),
+      { suppressConflictToast: true },
+    );
+    expect(model.pendingAttributionConflict.value).toBeNull();
+    expect(flaw.value.acknowledgments[0]).toMatchObject({ name: 'edited name', updated_dt: '2024-06-02T00:00:00Z' });
+    expect(flaw.value.acknowledgments[1])
+      .toMatchObject({ uuid: 'ack-2', name: 'edited second name', updated_dt: '2024-06-02T00:00:00Z' });
+    expect(isSaving.value).toBe(false);
   });
 });
 

@@ -149,15 +149,17 @@ function resolveAttributionCollection<TItem extends AttributionItem>(
 }
 
 /**
- * The items an interrupted list save never wrote: everything after the
- * conflicted item, minus rows the staged dialog settles themselves.
+ * The items an interrupted list save never wrote: the whole unwritten queue
+ * minus rows the staged dialog settles themselves. The row whose write failed
+ * stays queued when the dialog shows another row (e.g. a token-only 409), so
+ * the confirmation finishes writing it instead of silently dropping its edit.
  */
 function residualItems<TItem extends AttributionItem>(
   result: AttributionRebaseResult<TItem>,
   unsaved: readonly TItem[],
 ): TItem[] {
   const conflictedUuids = new Set(result.conflictedRows.map(row => row.uuid));
-  return unsaved.slice(1).filter(item => !item.uuid || !conflictedUuids.has(item.uuid));
+  return unsaved.filter(item => !item.uuid || !conflictedUuids.has(item.uuid));
 }
 
 /** Re-save the items a conflict interrupted, stamped with the server tokens. */
@@ -353,10 +355,14 @@ export function useAttributionCollision(state: AttributionCollisionState) {
   async function readServerAttributions(originUuid?: string): Promise<ServerAttributions> {
     const uuid = originUuid ?? flaw.value.uuid;
     if (!uuid) throw new Error('useAttributionCollision::readServerAttributions() flaw has no uuid');
+    // The form instance the read started on; the baseline object is replaced
+    // on every flaw load, so a same-flaw reload during the fetch must drop
+    // the read before its stale snapshot merges into the reloaded form.
+    const startBaseline = initialFlaw.value;
     const serverFlaw = await getFlaw(uuid, true);
     // The user may have navigated to another flaw while the fetch was in
     // flight; the fetched collections would not belong to the current flaw.
-    if (flaw.value.uuid !== uuid) {
+    if (flaw.value.uuid !== uuid || initialFlaw.value !== startBaseline) {
       throw new Error('useAttributionCollision::readServerAttributions() flaw changed during reload');
     }
     return { acknowledgments: serverFlaw.acknowledgments, references: serverFlaw.references };

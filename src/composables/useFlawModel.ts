@@ -425,6 +425,10 @@ export function useFlawModel() {
           ...getAegisMetadataIfChanged(),
         };
         const response = await putFlawResolvingDisjointConflict(payload);
+        // The response belongs to the saved flaw: a navigation since the PUT
+        // must not reconcile it against — nor install it onto — the newly
+        // loaded flaw's form and reference drafts.
+        if (flaw.value.uuid !== savedFlawUuid) return;
         // Fold the server's collection changes into the local edits (staging
         // any both-side overlap for the collision dialog) before the deferred
         // setFlaw replaces the model wholesale.
@@ -434,6 +438,8 @@ export function useFlawModel() {
         // Apply the new updated_dt with setFlaw after the queue. Writing it here remounts
         // FlawEditView (keyed on updated_dt) and drops pending label edits before they save.
         afterSuccessQueue.push(() => {
+          // Ownership may have changed again while later queue items ran.
+          if (flaw.value.uuid !== savedFlawUuid) return;
           setFlaw({
             ...response,
             affects: flaw.value.affects,
@@ -502,19 +508,26 @@ export function useFlawModel() {
         // Re-fetch the full flaw so side-effects on the backend (e.g. classification.state
         // changing to DONE when approved/rejected label is added) are reflected immediately.
         const updatedFlaw = await getFlaw(flaw.value.uuid, true);
+        // The label refresh belongs to the saved flaw; a navigation since the
+        // label save must not merge or install it onto the loaded flaw.
+        if (flaw.value.uuid !== savedFlawUuid) return;
         // Fold the server's collection changes into the local edits before the
         // deferred setFlaw replaces the model wholesale.
         const mergedAttributions = mergeServerAttributions(updatedFlaw);
         serverAttributionSource = updatedFlaw;
         stagedAttributionBaselines = captureStagedBaselines();
-        afterSuccessQueue.push(() => setFlaw({
-          ...updatedFlaw,
-          affects: flaw.value.affects,
-          acknowledgments: mergedAttributions.acknowledgments,
-          references: mergedAttributions.references,
-          // On partial failure, keep the local labels so unsaved/failed edits stay queued for retry
-          ...(hasErrors ? { labels: flaw.value.labels } : {}),
-        }));
+        afterSuccessQueue.push(() => {
+          // Ownership may have changed again while later queue items ran.
+          if (flaw.value.uuid !== savedFlawUuid) return;
+          setFlaw({
+            ...updatedFlaw,
+            affects: flaw.value.affects,
+            acknowledgments: mergedAttributions.acknowledgments,
+            references: mergedAttributions.references,
+            // On partial failure, keep the local labels so unsaved/failed edits stay queued for retry
+            ...(hasErrors ? { labels: flaw.value.labels } : {}),
+          });
+        });
       });
     }
 
@@ -530,21 +543,43 @@ export function useFlawModel() {
     } finally {
       // Deferred setFlaw calls (affects, CVSS, labels) rebuild the whole
       // baseline from the working model; restore the server attribution
-      // baseline after them all so unsaved reference edits stay dirty. A kind
-      // still staged for the collision dialog instead restores the baseline
-      // its staging was computed against, captured after the last merge:
-      // re-baselining it to the server response would swallow the staged
-      // conflict when the dialog is canceled.
+      // baseline after them all so unsaved reference edits stay dirty. The
+      // per-kind choice between the staged and server baselines lives in
+      // baselineFor below.
       const attributionSource = serverAttributionSource;
       if (attributionSource) {
-        afterSuccessQueue.push(() => acceptServerCollections({
-          acknowledgments: pendingAttributionConflict.value?.acknowledgments
-            ? stagedAttributionBaselines?.acknowledgments ?? attributionSource.acknowledgments
-            : attributionSource.acknowledgments,
-          references: pendingAttributionConflict.value?.references
-            ? stagedAttributionBaselines?.references ?? attributionSource.references
-            : attributionSource.references,
-        }));
+        /**
+         * Baseline to restore for one kind, chosen between named
+         * candidates: a kind still staged for the collision dialog keeps
+         * the baseline its staging was computed against — captured after
+         * the last merge, the server response when no merge captured one —
+         * so a canceled dialog can still surface its conflict; a settled
+         * kind baselines on the server response.
+         */
+        const restoreBaselineFor = <T>(
+          stillStaged: boolean,
+          stagedBaseline: T | undefined,
+          serverBaseline: T,
+        ): T => (stillStaged ? stagedBaseline ?? serverBaseline : serverBaseline);
+        afterSuccessQueue.push(() => {
+          // The baseline belongs to the saved flaw, mirroring the pre-save
+          // restore: navigation away must not re-baseline the loaded flaw.
+          if (flaw.value.uuid !== savedFlawUuid) return;
+          const staged = pendingAttributionConflict.value;
+          const captured = stagedAttributionBaselines;
+          acceptServerCollections({
+            acknowledgments: restoreBaselineFor(
+              staged?.acknowledgments != null,
+              captured?.acknowledgments,
+              attributionSource.acknowledgments,
+            ),
+            references: restoreBaselineFor(
+              staged?.references != null,
+              captured?.references,
+              attributionSource.references,
+            ),
+          });
+        });
       } else {
         // No merge accepted a server response, but a deferred setFlaw from an
         // earlier queue item may still have rebuilt the whole baseline from

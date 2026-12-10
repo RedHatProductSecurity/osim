@@ -9,6 +9,7 @@ import { useAegisMetadataTracking } from '@/composables/aegis/useAegisMetadataTr
 import sampleFlawFull from '@/__tests__/__fixtures__/sampleFlawFull.json';
 import { withSetup, router } from '@/__tests__/helpers';
 import type { ZodFlawType } from '@/types';
+import { FlawLabelTypeEnum } from '@/types/zodFlaw';
 import { getFlaw, putFlaw, putFlawReference } from '@/services/FlawService';
 import { deepCopyFromRaw } from '@/utils/helpers';
 import { useToastStore } from '@/stores/ToastStore';
@@ -223,6 +224,103 @@ describe('useFlawModel attribution collisions', () => {
     // collections with the saved flaw's pre-save attribution snapshot.
     expect(initialFlaw.value.uuid).toBe('other-flaw');
     expect(initialFlaw.value.references).toEqual([]);
+    expect(model.isSaving.value).toBe(false);
+  });
+
+  it('does not merge a resolved flaw save onto a flaw loaded while the put was in flight', async () => {
+    const { flaw, initialFlaw, setFlaw } = useFlaw();
+    const data = flawData();
+    setFlaw(data);
+    flaw.value.title = 'analyst title';
+
+    let resolvePut!: (saved: ZodFlawType) => void;
+    vi.mocked(putFlaw).mockImplementationOnce(() => new Promise<ZodFlawType>((resolve) => {
+      resolvePut = resolve;
+    }) as any);
+
+    const model = mountFlawModel();
+    const saving = model.updateFlaw();
+    // The user navigates to flaw B while flaw A's PUT is still in flight; B's
+    // form holds a new reference draft with no server identity yet.
+    const draft = { ...data.references[0], uuid: '', url: 'https://example.com/b-draft' };
+    const otherFlaw = flawData();
+    otherFlaw.uuid = 'other-flaw';
+    otherFlaw.references = [draft];
+    setFlaw(otherFlaw);
+
+    // A's save resolves after B loaded, carrying a server-side reference change.
+    resolvePut({
+      ...flawData(),
+      title: 'analyst title',
+      updated_dt: '2024-06-01T00:00:00Z',
+      references: [{ ...data.references[0], url: 'https://example.com/server', updated_dt: '2024-06-01T00:00:00Z' }],
+    });
+    await saving;
+    await flushPromises();
+
+    // The response belongs to A: it was neither merged into nor installed onto
+    // the newly loaded flaw, whose reference draft stays untouched.
+    expect(flaw.value.uuid).toBe('other-flaw');
+    expect(flaw.value.title).toBe('Sample title');
+    expect(flaw.value.references).toEqual([draft]);
+    expect(initialFlaw.value.uuid).toBe('other-flaw');
+    expect(initialFlaw.value.references).toEqual([draft]);
+    expect(model.pendingAttributionConflict.value).toBeNull();
+    expect(vi.mocked(useToastStore().addToast)).not.toHaveBeenCalled();
+    expect(model.isSaving.value).toBe(false);
+  });
+
+  it('skips the deferred save callbacks when the user navigates between the merge and their run', async () => {
+    const { flaw, initialFlaw, setFlaw } = useFlaw();
+    const { labels, newLabels } = useFlawLabels();
+    const data = flawData();
+    setFlaw(data);
+    flaw.value.title = 'analyst title';
+    // A label edit queues a second save step whose full-flaw refresh hands the
+    // test its control point between the flaw merge and the deferred callbacks.
+    labels.value['context-label'] = {
+      uuid: 'label-1',
+      name: 'context-label',
+      type: FlawLabelTypeEnum.CONTEXT_BASED,
+    };
+    newLabels.value.add('context-label');
+
+    vi.mocked(putFlaw).mockResolvedValueOnce({
+      ...flawData(),
+      title: 'analyst title',
+      updated_dt: '2024-06-01T00:00:00Z',
+    });
+    let resolveGet!: (serverFlaw: ZodFlawType) => void;
+    vi.mocked(getFlaw).mockImplementationOnce(() => new Promise<ZodFlawType>((resolve) => {
+      resolveGet = resolve;
+    }) as any);
+
+    const model = mountFlawModel();
+    const saving = model.updateFlaw();
+    // The flaw PUT resolves and its merge runs while A is still loaded; the
+    // label refresh fetch is still pending when the user navigates away.
+    await flushPromises();
+    expect(getFlaw).toHaveBeenCalledTimes(1);
+    const draft = { ...data.references[0], uuid: '', url: 'https://example.com/b-draft' };
+    const otherFlaw = flawData();
+    otherFlaw.uuid = 'other-flaw';
+    otherFlaw.references = [draft];
+    setFlaw(otherFlaw);
+
+    resolveGet({
+      ...flawData(),
+      updated_dt: '2024-06-01T00:00:00Z',
+      references: [{ ...data.references[0], url: 'https://example.com/server' }],
+    });
+    await saving;
+    await flushPromises();
+
+    // The merge already applied to A, but its deferred setFlaw and attribution
+    // baselining callbacks were dropped instead of applied to the loaded flaw.
+    expect(flaw.value.uuid).toBe('other-flaw');
+    expect(flaw.value.references).toEqual([draft]);
+    expect(initialFlaw.value.uuid).toBe('other-flaw');
+    expect(initialFlaw.value.references).toEqual([draft]);
     expect(model.isSaving.value).toBe(false);
   });
 
