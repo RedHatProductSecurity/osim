@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, toValue } from 'vue';
+import { ref, toValue, watch } from 'vue';
 
 import { useMemoize, watchDebounced } from '@vueuse/core';
 
@@ -12,17 +12,20 @@ import { searchJiraUsers } from '@/services/JiraService';
 import DropDown from '@/widgets/DropDown/DropDown.vue';
 import JiraUser from '@/widgets/JiraUser/JiraUser.vue';
 
+const { disabled = false } = defineProps<{ disabled?: boolean }>();
 const modelValue = defineModel<string>();
-
 const contributor = ref<string>(modelValue?.value ?? '');
 const isLoading = ref(false);
 const results = ref<ZodJiraUserAssignableType[]>([]);
+watch(modelValue, (value, previous) => {
+  if (contributor.value === (previous ?? '')) contributor.value = value ?? '';
+});
 
 const { flaw } = useFlaw();
 const userStore = useUserStore();
 
 async function selfAssign() {
-  if (!userStore.userEmail) {
+  if (disabled || !userStore.userEmail) {
     return;
   }
   modelValue.value = userStore.userEmail;
@@ -52,7 +55,7 @@ const onQueryChange = async (query: string) => {
 
 const handleSuggestionClick = (user: ZodJiraUserAssignableType) => {
   contributor.value = toValue(user.emailAddress ?? '');
-  if (!contributor.value) {
+  if (disabled || !contributor.value) {
     return;
   }
   modelValue.value = contributor.value;
@@ -67,7 +70,7 @@ watchDebounced(contributor, onQueryChange, { debounce: 300 });
 </script>
 <template>
   <div class="input-group input-group-sm">
-    <DropDown v-if="results.length">
+    <DropDown v-if="results.length && !disabled">
       <div
         v-for="user in results"
         :key="user.accountId ?? user.name ?? undefined"
@@ -82,14 +85,14 @@ watchDebounced(contributor, onQueryChange, { debounce: 300 });
       v-model="contributor"
       type="text"
       class="form-control"
-      :disabled="isLoading"
+      :disabled="disabled || isLoading"
       @blur="onBlur"
     >
     <button
       type="button"
       class="btn btn-secondary osim-self-assign"
       title="Self assign"
-      :disabled="isLoading"
+      :disabled="disabled || isLoading"
       @click="selfAssign"
     >
       <span v-osim-loading.grow="isLoading" class="self-assign" :class="{loading: isLoading}"></span>

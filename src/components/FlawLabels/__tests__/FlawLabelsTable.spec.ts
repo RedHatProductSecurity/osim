@@ -1,6 +1,7 @@
 import { flushPromises } from '@vue/test-utils';
 
 import { useFlawLabels } from '@/composables/useFlawLabels';
+import { useFlaw } from '@/composables/useFlaw';
 
 import { mountWithConfig } from '@/__tests__/helpers';
 import { FlawLabelTypeEnum } from '@/types/zodFlaw';
@@ -70,6 +71,153 @@ describe('flawLabelsTable', () => {
 
     expect(areLabelsUpdated.value).toBe(true);
     expect(wrapper.html()).toMatchSnapshot();
+  });
+
+  it('does not allow editing a new label while its create is saving', async () => {
+    const wrapper = mountFlawLabelsTable();
+    const { labels, newLabels, savingLabels } = useFlawLabels();
+    await flushPromises();
+    labels.value.test1 = { name: 'test1', type: FlawLabelTypeEnum.CONTEXT_BASED, state: StateEnum.New };
+    newLabels.value.add('test1');
+    savingLabels.value = true;
+    await flushPromises();
+    const row = wrapper.findAll('tbody tr').find(item => item.text().includes('test1'))!;
+    expect(row.find('button[title="Edit label"]').attributes('disabled')).toBeDefined();
+    savingLabels.value = false;
+    await flushPromises();
+    expect(row.find('button[title="Edit label"]').attributes('disabled')).toBeUndefined();
+  });
+
+  it('keeps a conflicting draft mounted and disabled until the conflict is cancelled', async () => {
+    const wrapper = mountFlawLabelsTable();
+    const { pendingConflict } = useFlawLabels();
+    await flushPromises();
+    await wrapper.find('button[title="Edit label"]').trigger('click');
+    await wrapper.findComponent(FlawLabelTableEditingRow).find('input').setValue('draft contributor');
+    pendingConflict.value.test = { kind: 'update',
+      name: 'test',
+      mine: {
+        name: 'test', type: FlawLabelTypeEnum.CONTEXT_BASED,
+      } };
+    await flushPromises();
+    const editor = wrapper.findComponent(FlawLabelTableEditingRow);
+    expect(editor.find('input').element.value).toBe('draft contributor');
+    expect(editor.find('input').attributes('disabled')).toBeDefined();
+    pendingConflict.value = {};
+    await flushPromises();
+    expect(wrapper.findComponent(FlawLabelTableEditingRow).find('input').element.value).toBe('draft contributor');
+    expect(wrapper.findComponent(FlawLabelTableEditingRow).find('input').attributes('disabled')).toBeUndefined();
+  });
+
+  it('refreshes untouched draft fields when a server row is accepted', async () => {
+    const original = { uuid: 'test-uuid',
+      type: FlawLabelTypeEnum.CONTEXT_BASED,
+      name: 'test',
+      state: StateEnum.New,
+      contributor: 'original' };
+    const wrapper = mountFlawLabelsTable({ modelValue: [original] });
+    const { labels, updatedLabels } = useFlawLabels();
+    await flushPromises();
+    await wrapper.find('button[title="Edit label"]').trigger('click');
+    await wrapper.findComponent(FlawLabelTableEditingRow).find('input').setValue('local contributor');
+    labels.value.test = { ...original, state: StateEnum.Req, contributor: 'server' };
+    await flushPromises();
+    const editor = wrapper.findComponent(FlawLabelTableEditingRow);
+    expect(editor.find('select').element.value).toBe(StateEnum.Req);
+    expect(editor.find('input').element.value).toBe('local contributor');
+    await editor.find('input').trigger('blur');
+    await editor.find('button[title="Save"]').trigger('click');
+    expect(updatedLabels.value.has('test')).toBe(true);
+    expect(labels.value.test).toMatchObject({ state: StateEnum.Req, contributor: 'local contributor' });
+  });
+
+  it('does not save an untouched draft after adopting server fields', async () => {
+    const original = { uuid: 'test-uuid',
+      type: FlawLabelTypeEnum.CONTEXT_BASED,
+      name: 'test',
+      state: StateEnum.New,
+      contributor: 'original' };
+    const wrapper = mountFlawLabelsTable({ modelValue: [original] });
+    const { labels, updatedLabels } = useFlawLabels();
+    await flushPromises();
+    await wrapper.find('button[title="Edit label"]').trigger('click');
+    labels.value.test = { ...original, state: StateEnum.Req, contributor: 'server' };
+    await flushPromises();
+    const editor = wrapper.findComponent(FlawLabelTableEditingRow);
+    expect(editor.find('select').element.value).toBe(StateEnum.Req);
+    expect(editor.find('input').element.value).toBe('server');
+    await editor.find('input').trigger('blur');
+    await editor.find('button[title="Save"]').trigger('click');
+    expect(updatedLabels.value.size).toBe(0);
+    expect(labels.value.test).toMatchObject({ state: StateEnum.Req, contributor: 'server' });
+  });
+
+  it('keeps flaw B label actions enabled while flaw A saves', async () => {
+    const wrapper = mountFlawLabelsTable();
+    const { flaw } = useFlaw();
+    const { labelLockFlawUuid, savingLabels } = useFlawLabels();
+    await flushPromises();
+    labelLockFlawUuid.value = 'flaw-A';
+    savingLabels.value = true;
+    await flushPromises();
+    expect(wrapper.find('button[title="Edit label"]').attributes('disabled')).toBeUndefined();
+    expect(wrapper.find('.table-new-row').exists()).toBe(true);
+    labelLockFlawUuid.value = flaw.value.uuid;
+    await flushPromises();
+    expect(wrapper.find('button[title="Edit label"]').attributes('disabled')).toBeDefined();
+    savingLabels.value = false;
+    labelLockFlawUuid.value = undefined;
+  });
+
+  it('requires a new choice when the server changes a field edited in the open draft', async () => {
+    const original = { uuid: 'test-uuid',
+      type: FlawLabelTypeEnum.CONTEXT_BASED,
+      name: 'test',
+      state: StateEnum.New,
+      contributor: 'original' };
+    const wrapper = mountFlawLabelsTable({ modelValue: [original] });
+    const { labels, updatedLabels } = useFlawLabels();
+    await flushPromises();
+    await wrapper.find('button[title="Edit label"]').trigger('click');
+    await wrapper.findComponent(FlawLabelTableEditingRow).find('select').setValue(StateEnum.Req);
+    labels.value.test = { ...original, state: StateEnum.Done };
+    await flushPromises();
+    const editor = wrapper.findComponent(FlawLabelTableEditingRow);
+    expect(editor.find('button[title="Cancel"]').attributes('disabled')).toBeUndefined();
+    expect(editor.find('button:disabled').attributes('title')).toContain('Cancel and reopen');
+    expect(updatedLabels.value.has('test')).toBe(false);
+    await editor.find('button[title="Cancel"]').trigger('click');
+    await wrapper.find('button[title="Edit label"]').trigger('click');
+    expect(wrapper.findComponent(FlawLabelTableEditingRow).find('select').element.value).toBe(StateEnum.Done);
+  });
+
+  it('locks all label actions during reconciliation', async () => {
+    const wrapper = mountFlawLabelsTable();
+    const { savingLabels } = useFlawLabels();
+    await flushPromises();
+    savingLabels.value = true;
+    await flushPromises();
+    expect(wrapper.find('button[title="Edit label"]').attributes('disabled')).toBeDefined();
+    expect(wrapper.find('button[title="Delete label"]').attributes('disabled')).toBeDefined();
+    expect(wrapper.find('.table-new-row').exists()).toBe(false);
+    savingLabels.value = false;
+  });
+
+  it('keeps an open label draft mounted and disabled during a save', async () => {
+    const wrapper = mountFlawLabelsTable();
+    const { savingLabels } = useFlawLabels();
+    await flushPromises();
+    await wrapper.find('button[title="Edit label"]').trigger('click');
+    const editRow = wrapper.findComponent(FlawLabelTableEditingRow);
+    const input = editRow.find('input');
+    await input.setValue('draft contributor');
+    savingLabels.value = true;
+    await flushPromises();
+    expect(wrapper.findComponent(FlawLabelTableEditingRow).exists()).toBe(true);
+    expect(wrapper.findComponent(FlawLabelTableEditingRow).find('input').element.value).toBe('draft contributor');
+    expect(wrapper.findComponent(FlawLabelTableEditingRow).find('button[title="Save"]')
+      .attributes('disabled')).toBeDefined();
+    savingLabels.value = false;
   });
 
   it('should not queue a redundant update for a still-unsaved new label', async () => {

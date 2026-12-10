@@ -4,6 +4,7 @@ import { computed, ref } from 'vue';
 import { computedAsync, useToggle } from '@vueuse/core';
 
 import { useFlawLabels } from '@/composables/useFlawLabels';
+import { useFlaw } from '@/composables/useFlaw';
 
 import LabelCollapsible from '@/widgets/LabelCollapsible/LabelCollapsible.vue';
 import { FlawLabelTypeEnum, type ZodFlawLabelType } from '@/types/zodFlaw';
@@ -17,12 +18,18 @@ const {
   isDeletedLabel,
   isNewLabel,
   isUpdatedLabel,
+  labelLockFlawUuid,
   labels,
   loadContextLabels,
   newLabels,
+  pendingConflict,
+  savingLabels,
   updatedLabels,
 } = useFlawLabels(labelsFromProps);
 
+const { flaw } = useFlaw();
+const labelsLocked = computed(() => savingLabels.value && (!labelLockFlawUuid.value
+  || labelLockFlawUuid.value === flaw.value.uuid));
 const isCreatingLabel = ref(false);
 const isUpdatingLabel = ref<string>();
 const contextLabels = computedAsync(loadContextLabels, []);
@@ -55,6 +62,10 @@ function handleNewLabel(label: ZodFlawLabelType) {
 }
 
 function handleUpdateLabel(label: ZodFlawLabelType) {
+  if (pendingConflict.value[label.name]) {
+    isUpdatingLabel.value = undefined;
+    return;
+  }
   // a label that hasn't been created yet only needs its local value refreshed;
   // marking it "updated" too would queue a redundant update request with no uuid
   if (!newLabels.value.has(label.name)) {
@@ -108,6 +119,7 @@ function handleUndoDelete(label: ZodFlawLabelType) {
             v-if="isFieldEditable(label) && isUpdatingLabel === label.name"
             :contextLabels="contextLabels"
             :initalLabel="label"
+            :disabled="labelsLocked || !!pendingConflict[label.name]"
             @save="handleUpdateLabel"
             @cancel="isUpdatingLabel = undefined"
           />
@@ -146,6 +158,7 @@ function handleUndoDelete(label: ZodFlawLabelType) {
                     type="button"
                     title="Edit label"
                     class="btn btn-sm btn-dark"
+                    :disabled="!!pendingConflict[label.name] || labelsLocked"
                     @click="isUpdatingLabel = label.name"
                   >
                     <i class="bi bi-pencil" />
@@ -156,6 +169,7 @@ function handleUndoDelete(label: ZodFlawLabelType) {
                   type="button"
                   title="Undo delete"
                   class="btn btn-sm btn-dark"
+                  :disabled="labelsLocked"
                   @click="handleUndoDelete(label)"
                 >
                   <i class="bi bi-arrow-counterclockwise" />
@@ -165,6 +179,7 @@ function handleUndoDelete(label: ZodFlawLabelType) {
                   type="button"
                   title="Delete label"
                   class="btn btn-sm btn-dark"
+                  :disabled="labelsLocked"
                   @click="handleDeleteLabel(label)"
                 >
                   <i class="bi bi-trash" />
@@ -176,11 +191,12 @@ function handleUndoDelete(label: ZodFlawLabelType) {
         <tr v-if="isCreatingLabel">
           <FlawLabelTableEditingRow
             :contextLabels="availableLabels"
+            :disabled="labelsLocked"
             @save="handleNewLabel"
             @cancel="isCreatingLabel = false"
           />
         </tr>
-        <tr v-if="!isCreatingLabel" class="table-new-row">
+        <tr v-if="!isCreatingLabel && !labelsLocked" class="table-new-row">
           <td
             colspan="100%"
             class="text-center"

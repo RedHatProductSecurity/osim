@@ -19,7 +19,7 @@ exports[`flawLabelsTableEditingRow > should render 1`] = `
   <!-- New context-based labels use dropdown --><select data-v-627548cb="" class="form-select" required=""></select>
 </td>
 <td data-v-627548cb="">
-  <flaw-labels-contributor-stub data-v-627548cb="" modelvalue=""></flaw-labels-contributor-stub>
+  <flaw-labels-contributor-stub data-v-627548cb="" modelvalue="" disabled="false"></flaw-labels-contributor-stub>
 </td>
 <td data-v-627548cb="">
   <div data-v-627548cb="" class="actions"><button data-v-627548cb="" type="button" class="btn btn-sm btn-dark" title="Save"><i data-v-627548cb="" class="bi bi-check2"></i></button><button data-v-627548cb="" type="button" class="btn btn-sm btn-dark" title="Cancel"><i data-v-627548cb="" class="bi bi-x"></i></button></div>
