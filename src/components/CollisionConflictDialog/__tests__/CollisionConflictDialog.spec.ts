@@ -72,6 +72,21 @@ describe('collision conflict dialog', () => {
     expect(wrapper.emitted('confirm')).toBeUndefined();
   });
 
+  it('blocks Cancel and modal Close while saving', async () => {
+    const wrapper = mount(CollisionConflictDialog, {
+      props: { conflicts, saving: true, show: true },
+    });
+    await wrapper.get('.modal-footer .btn-secondary').trigger('click');
+    await wrapper.get('.modal-header .btn-close').trigger('click');
+    expect(wrapper.get('.modal-footer .btn-secondary').attributes('disabled')).toBeDefined();
+    expect(wrapper.get('.modal-header .btn-close').attributes('disabled')).toBeDefined();
+    expect(wrapper.emitted('cancel')).toBeUndefined();
+    await wrapper.setProps({ saving: false });
+    expect(wrapper.get('.modal-header .btn-close').attributes('disabled')).toBeUndefined();
+    await wrapper.get('.modal-header .btn-close').trigger('click');
+    expect(wrapper.emitted('cancel')).toHaveLength(1);
+  });
+
   it('keeps one summary for many affects and still allows a single override', async () => {
     const rows = [
       {
