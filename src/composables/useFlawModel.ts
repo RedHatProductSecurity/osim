@@ -23,6 +23,7 @@ import { useDraftFlawStore } from '@/stores/DraftFlawStore';
 import { useToastStore } from '@/stores/ToastStore';
 import { useUserStore } from '@/stores/UserStore';
 import { groupAffectConflicts } from '@/utils/affectRebase';
+import { cvssFromChoices, hasCvssVector, replaceMatchingCvssScore } from '@/utils/cvssRebase';
 import {
   flawBodyFromChoices,
   flawRebaseFieldLabel,
@@ -37,6 +38,8 @@ import {
   flawIncidentStates,
   ZodFlawFormSchema,
   ZodFlawSchema,
+  type ZodAffectCVSSType,
+  type ZodFlawCVSSType,
   type ZodFlawType,
   type ZodAffectType,
 } from '@/types';
@@ -44,6 +47,8 @@ import {
 import { createSuccessHandler, createCatchHandler } from './service-helpers';
 import { useAffectsModel } from './useAffectsModel';
 import { useCollisionConflict } from './useCollisionConflict';
+import { pendingCvssConflict } from './cvssConflictState';
+import { AffectReloadDiscarded } from './sessionErrors';
 
 // Map field names to feature names for programmatic feedback
 const FieldToFeatureName: Record<string, string> = {
@@ -56,8 +61,12 @@ const FieldToFeatureName: Record<string, string> = {
 
 export function useFlawModel() {
   const {
+    acceptCvssBaseline,
+    acceptDeletedCvssScores,
     acceptSavedAffects,
+    acceptSavedCvssScores,
     acceptServerFlaw,
+    clearCvssBaseline,
     flaw,
     initialFlaw,
     isFlawUpdated,
@@ -143,15 +152,23 @@ export function useFlawModel() {
 
   const {
     actions: {
+      acceptAffectCvssBaseline,
       applyAffectResolution,
+      clearAffectCvssBaseline,
       initializeAffects,
       integrateServerAffects,
       removeAffects,
       resetSavedAffects,
+      saveAffectCvss,
       saveAffects,
       stageAffectConflicts,
     },
-    state: { currentAffects, pendingAffectConflict, removedAffects, wereAffectsEditedOrAdded },
+    state: {
+      currentAffects,
+      pendingAffectConflict,
+      removedAffects,
+      wereAffectsEditedOrAdded,
+    },
   } = useAffectsModel();
 
   const { areLabelsUpdated, updateLabels } = useFlawLabels();
@@ -285,7 +302,8 @@ export function useFlawModel() {
   }
 
   const showCollisionDialog = computed(() => pendingFlawConflict.value !== null
-    || (pendingAffectConflict.value?.conflicts.length ?? 0) > 0);
+    || (pendingAffectConflict.value?.conflicts.length ?? 0) > 0
+    || (pendingCvssConflict.value?.conflicts.length ?? 0) > 0);
 
   const collisionConflicts = computed(() => [
     ...(pendingFlawConflict.value?.conflicts ?? []).map(conflict => ({
@@ -295,11 +313,63 @@ export function useFlawModel() {
       server: formatCollisionValue(conflict.server),
     })),
     ...groupAffectConflicts(pendingAffectConflict.value?.conflicts ?? []),
+    ...(pendingCvssConflict.value?.conflicts ?? []).map(conflict => ({
+      id: conflict.id,
+      label: conflict.label,
+      mine: conflict.mine,
+      server: conflict.server,
+    })),
   ]);
 
   function cancelCollisionDialog() {
     pendingFlawConflict.value = null;
     pendingAffectConflict.value = null;
+    pendingCvssConflict.value = null;
+  }
+
+  function applyCvssResolution(choices: Record<string, CollisionChoice>) {
+    const pending = pendingCvssConflict.value;
+    if (!pending) return;
+    for (const row of pending.scores) {
+      const chosen = cvssFromChoices(row.local, row.server, row.formEdits, choices, row.scope);
+      if (row.affectUuid) {
+        const affect = currentAffects.value.find(item => item.uuid === row.affectUuid);
+        if (!affect) continue;
+        affect.cvss_scores = replaceMatchingCvssScore(
+          affect.cvss_scores ?? [],
+          chosen as ZodAffectCVSSType,
+        );
+        // Retry baseline is the conflict's server snapshot so untouched server fields
+        // are not treated as analyst edits on the next rebase.
+        if (row.server) {
+          acceptAffectCvssBaseline(row.affectUuid, row.server);
+        } else if (!chosen.uuid) {
+          // Accepted server deletion: drop the score from the baseline so retry
+          // does not send another DELETE.
+          clearAffectCvssBaseline(row.affectUuid, row.issuer, row.version);
+        }
+        continue;
+      }
+      flaw.value.cvss_scores = replaceMatchingCvssScore(
+        flaw.value.cvss_scores ?? [],
+        chosen as ZodFlawCVSSType,
+      );
+      if (row.server) {
+        acceptCvssBaseline(deepCopyFromRaw(row.server) as ZodFlawCVSSType);
+      } else if (!chosen.uuid) {
+        if (!hasCvssVector(chosen)) {
+          // Accepted server deletion: drop from live form and baseline.
+          const gone = (initialFlaw.value.cvss_scores ?? [])
+            .filter(score => score.issuer === row.issuer && score.cvss_version === row.version)
+            .flatMap(score => score.uuid ? [score.uuid] : []);
+          if (gone.length) acceptDeletedCvssScores(gone);
+        } else {
+          // Recreate: keep the live vector; clear baseline so retry POSTs.
+          clearCvssBaseline(row.issuer, row.version);
+        }
+      }
+    }
+    pendingCvssConflict.value = null;
   }
 
   function finishConfirmedAffects(deleteFailed: boolean, savedAffects: ZodAffectType[], saveFailed: boolean) {
@@ -317,12 +387,17 @@ export function useFlawModel() {
     if (isSaving.value) return;
     const pending = pendingFlawConflict.value;
     const affectPending = pendingAffectConflict.value;
+    const cvssPending = pendingCvssConflict.value;
     const hasAffectConflict = (affectPending?.conflicts.length ?? 0) > 0;
-    if (!pending && !hasAffectConflict) return;
+    const hasCvssConflict = (cvssPending?.conflicts.length ?? 0) > 0;
+    if (!pending && !hasAffectConflict && !hasCvssConflict) return;
 
     const approvedDeletes = (affectPending?.blockedDeletes ?? []).flatMap(affect =>
       affect.uuid && choices[`${affect.uuid}:deleted`] === 'mine' ? [affect.uuid] : []);
-    const affectsNeedSave = Boolean(affectPending) || wereAffectsEditedOrAdded.value;
+    const cvssAffectOnly = Boolean(
+      hasCvssConflict && cvssPending?.scores.some(score => score.affectUuid) && !hasAffectConflict,
+    );
+    const retryFlawCvss = Boolean(cvssPending?.scores.some(score => !score.affectUuid));
 
     isSaving.value = true;
     try {
@@ -343,6 +418,7 @@ export function useFlawModel() {
         applyAffectResolution(choices);
         pendingAffectConflict.value = null;
       }
+      applyCvssResolution(choices);
       const deleting = removedAffects.size > 0;
       let deletedUuids: string[] = [];
       let deleteFailed = false;
@@ -353,13 +429,28 @@ export function useFlawModel() {
       }
       let savedAffects: ZodAffectType[] = [];
       let saveFailed = false;
-      if (affectsNeedSave || wereAffectsEditedOrAdded.value) {
+      const saveAffectRows = hasAffectConflict || (wereAffectsEditedOrAdded.value && !cvssAffectOnly);
+      if (saveAffectRows) {
         const saved = await saveAffects();
         savedAffects = saved.savedAffects;
         saveFailed = saved.hasErrors;
+      } else if (cvssAffectOnly) {
+        saveFailed = await saveAffectCvss();
       }
-      if (affectPending || affectsNeedSave || deleting || deletedUuids.length) {
+      // CVSS-only confirm must not full-reset when a queued delete finishes; that
+      // would mark unrelated unsaved affect field edits clean.
+      if (affectPending || saveAffectRows || (!cvssAffectOnly && (deleting || deletedUuids.length))) {
         finishConfirmedAffects(deleteFailed, savedAffects, saveFailed);
+      }
+      if (retryFlawCvss) {
+        const originUuid = flaw.value.uuid;
+        const savedScores = (await saveCvssScores())
+          .filter((score): score is ZodFlawCVSSType => Boolean(score?.uuid));
+        if (flaw.value.uuid !== originUuid) {
+          throw new AffectReloadDiscarded();
+        }
+        // saveCvssScores already merged; keep a session uuid guard for navigation away.
+        acceptSavedCvssScores(savedScores);
       }
       // Affects are saved before the flaw when the affect conflict stopped the queue first.
       // Leave the flaw updated_dt alone: copying a newer token here would hide a field collision.
@@ -396,7 +487,7 @@ export function useFlawModel() {
     const savingFlawUuid = flaw.value.uuid;
     const guardFlaw = () => {
       if (flaw.value.uuid !== savingFlawUuid) {
-        throw new Error('Affect reload discarded because the flaw changed.');
+        throw new AffectReloadDiscarded();
       }
     };
     queue.push(async () => {
@@ -453,8 +544,15 @@ export function useFlawModel() {
     if (wasFlawCvssModified.value) {
       queue.push(async () => {
         guardFlaw();
+        // Capture uuid, not object identity: a same-save parent PUT replaces the
+        // flaw object before afterSuccessQueue runs.
+        const originUuid = flaw.value.uuid;
         const response = await saveCvssScores();
-        afterSuccessQueue.push(() => setFlaw(response, 'cvss_scores'));
+        afterSuccessQueue.push(() => {
+          if (flaw.value.uuid !== originUuid) return;
+          // Merge written RH rows; do not wipe non-RH scores via setFlaw.
+          acceptSavedCvssScores(response);
+        });
       });
     }
 

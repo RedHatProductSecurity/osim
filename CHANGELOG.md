@@ -11,6 +11,7 @@
 * Color-code flaw form fields with a pending Aegis AI-Bot suggestion with a yellow warning highlight (`OSIDB-5908`)
 * Show pending Aegis AI-Bot impact suggestions with their value, explanation, and metadata, and let analysts accept or reject them from the Impact field (`OSIDB-5908`)
 * Provide conflict handling solutions for flaw affects operations (`OSIDB-5794`)
+* Provide conflict handling solutions for CVSS score operations (`OSIDB-5792`)
 * Show whether each affect was created by a user or by automation in a sortable, filterable Provenance column (`OSIDB-5421`)
 * Capture sampled browser OpenTelemetry traces for page loads, SPA navigations, requests, and errors; support OTLP runtime configuration and a same-origin collector proxy
 

@@ -69,6 +69,9 @@ export function useCvss4Calculator() {
           cvss4Selections.value[category][metricFactor] = null;
         } else if (metricFactor in parsedMetrics) {
           cvss4Selections.value[category][metricFactor] = parsedMetrics[metricFactor];
+        } else {
+          // Clear metrics the accepted vector omits so stale selections cannot rewrite it.
+          cvss4Selections.value[category][metricFactor] = null;
         }
       }
     }
