@@ -1,6 +1,6 @@
 # OSIM Changelog
 
-## [Unreleased]
+## [2026.12.1]
 
 ### Added
 * make BUs to be the core visual work distribution element (`OSIDB-5924`)
@@ -810,7 +810,8 @@ The first release for user testing, briefly reaching feature parity with OSIDB
 ### Added
 * Early repo layout & Flaw template
 
-[Unreleased]: https://github.com/RedHatProductSecurity/osim/compare/v2026.12.0...HEAD
+[Unreleased]: https://github.com/RedHatProductSecurity/osim/compare/v2026.12.1...HEAD
+[2026.12.1]: https://github.com/RedHatProductSecurity/osim/compare/v2026.12.0...v2026.12.1
 [2026.12.0]: https://github.com/RedHatProductSecurity/osim/compare/v2026.11.2...v2026.12.0
 [2026.11.2]: https://github.com/RedHatProductSecurity/osim/compare/v2026.11.1...v2026.11.2
 [2026.11.1]: https://github.com/RedHatProductSecurity/osim/compare/v2026.11.0...v2026.11.1
