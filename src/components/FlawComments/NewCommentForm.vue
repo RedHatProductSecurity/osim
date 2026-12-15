@@ -141,7 +141,7 @@ function commentTypeString(type: CommentType | undefined): string {
     @blur.capture="clearSuggestions"
   >
     <div v-if="newCommentType === CommentType.Public" class="alert alert-warning">
-      Any information provided in this comment will be publicly visible on Bugzilla.
+      Any information provided in this comment will be publicly visible.
     </div>
     <template v-if="!isInternalComment">
       <LabelTextarea v-model="newComment" :label="`New ${commentTypeString(newCommentType)} Comment`" />

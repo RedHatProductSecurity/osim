@@ -83,7 +83,7 @@ export function useFlawCommentsModel(flaw: Ref<ZodFlawType>, isSaving: Ref<boole
 
   function addFlawComment(comment: string, creator: string, type: string) {
     if (type !== 'Internal') {
-      // Osidb Bugzilla comment
+      // Osidb comment
       addOsidbComment(comment, creator, type === 'Private');
     } else {
       // Internal Jira comment

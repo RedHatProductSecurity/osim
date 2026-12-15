@@ -79,10 +79,10 @@ export enum CommentType {
 }
 
 export const commentTooltips: Record<CommentType, string> = {
-  [CommentType.Public]: 'Bugzilla Public - These comments are visible to everyone.',
-  [CommentType.Private]: 'Bugzilla Private - These comments are visible to Red Hat associates.',
+  [CommentType.Public]: 'Public - These comments are visible to everyone.',
+  [CommentType.Private]: 'Private - These comments are visible to Red Hat associates.',
   [CommentType.Internal]: 'Jira Internal - These comments are visible to team members with required permissions.',
-  [CommentType.System]: 'Bugzilla System - These are auto-generated private comments.',
+  [CommentType.System]: 'System - These are auto-generated private comments.',
 };
 
 export const issuerLabels: Record<string, string> = {

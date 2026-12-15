@@ -86,7 +86,7 @@ export const useSettingsStore = defineStore('SettingsStore', () => {
   if (!persistentSettings.value.privacyNoticeShown) {
     addToast({
       title: 'Privacy Notice',
-      body: 'OSIM transmits input information externally to Bugzilla for the purpose of retrieving bug data.' +
+      body: 'OSIM transmits input information externally for the purpose of retrieving data.' +
       ' In some cases that information may be publicly visible.',
     });
     persistentSettings.value.privacyNoticeShown = true;

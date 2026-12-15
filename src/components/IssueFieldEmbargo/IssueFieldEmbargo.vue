@@ -92,14 +92,10 @@ watch(() => showModal.value, () => {
                 </p>
                 <ol>
                   <li>
-                    Email notifications are sent to Bugzilla watchers about the unembargo, including
-                    Bugzilla users outside of Red Hat.
-                  </li>
-                  <li>
                     A request to push the Flaw's description and other metadata is sent to MITRE.
                   </li>
                   <li>A public CVE page is generated and published on the Customer Portal.</li>
-                  <li>Search engines may index or cache the created CVE page or Bugzilla bug.</li>
+                  <li>Search engines may index or cache the created CVE page.</li>
                 </ol>
                 <div class="alert alert-info">
                   To prevent an accidental unembargo please confirm your intention by typing
