@@ -12,7 +12,6 @@ describe('cveRequestForm', () => {
         subject: 'string',
         description: 'string',
         osimLink: 'string',
-        bugzillaLink: 'string',
       },
     });
     const s = wrapper.text();
@@ -25,7 +24,6 @@ describe('cveRequestForm', () => {
         subject: 'string',
         description: 'string',
         osimLink: 'string',
-        bugzillaLink: 'string',
       },
     });
     const button = wrapper.get('button');
@@ -38,7 +36,6 @@ describe('cveRequestForm', () => {
         subject: 'string',
         description: 'string',
         osimLink: 'string',
-        bugzillaLink: 'string',
       },
     });
     // const button = wrapper.get('button');
@@ -51,7 +48,6 @@ describe('cveRequestForm', () => {
         subject: 'string',
         description: 'string',
         osimLink: 'string',
-        bugzillaLink: 'string',
       },
     });
     const button = wrapper.get('button');

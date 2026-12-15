@@ -10,7 +10,6 @@ import type { ZodFlawCVSSType } from '@/types';
 
 const props = defineProps<{
   allCvss: ZodFlawCVSSType[];
-  bugzilla: string;
   cveId: null | string;
   cvss: string;
   highlightedNvdCvssString: { char: null | string; isHighlighted: boolean }[][];
@@ -68,7 +67,6 @@ function cvssDisplay(score: string, vector: string, version: string) {
           <CvssNISTForm
             :cveId
             :summary
-            :bugzilla
             :cvss
             :nistCvss
           />

@@ -490,29 +490,14 @@ describe('flawForm', () => {
     expect(disabledOptions?.length).not.toBe(0);
   });
 
-  osimFullFlawTest('should show a link to bugzilla if ID exists', async ({ flaw }) => {
-    const subject = mountWithProps(flaw, { mode: 'edit' });
-
-    const bugzillaLink = subject.find('.osim-flaw-header-link a[href*="show_bug.cgi"]');
-    expect(bugzillaLink.exists()).toBe(true);
-  });
-
-  osimFullFlawTest('should not show a link to bugzilla if ID does not exists', async ({ flaw }) => {
-    flaw.meta_attr = {};
-    const subject = mountWithProps(flaw, { mode: 'edit' });
-
-    const bugzillaLink = subject.find('.osim-flaw-header-link a[href*="show_bug.cgi"]');
-    expect(bugzillaLink.exists()).toBe(false);
-  });
-
   osimFullFlawTest('should show a link to Jira if task_key exists', async ({ flaw }) => {
     flaw.task_key = 'OSIM-1234';
 
     const subject = mountWithProps(flaw, { mode: 'edit' });
 
     const flawLinks = subject.findAll('.osim-flaw-header-link a');
-    expect(flawLinks.length).toBe(2);
-    expect(flawLinks[1].text()).contain('Jira');
+    expect(flawLinks.length).toBe(1);
+    expect(flawLinks[0].text()).contain('Jira');
   });
 
   osimFullFlawTest('should not show a link to Jira if task_key does not exists', async ({ flaw }) => {
@@ -521,8 +506,7 @@ describe('flawForm', () => {
     const subject = mountWithProps(flaw, { mode: 'edit' });
 
     const flawLinks = subject.findAll('.osim-flaw-header-link a');
-    expect(flawLinks.length).toBe(1);
-    expect(flawLinks[0].text()).not.toContain('Jira');
+    expect(flawLinks.length).toBe(0);
   });
 
   osimFullFlawTest('should show CreatedDate on Flaw Edit', async ({ flaw }) => {

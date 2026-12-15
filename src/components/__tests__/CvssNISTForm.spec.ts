@@ -10,7 +10,6 @@ const mountCvssNISTForm = () => mountWithConfig(CvssNISTForm, {
     flaw: 'any',
     cveId: 'string',
     summary: 'string',
-    bugzilla: 'string',
     nvdpage: 'string',
     cvss: 'string',
     nistCvss: 'string',

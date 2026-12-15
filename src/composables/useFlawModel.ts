@@ -13,7 +13,6 @@ import { useAegisMetadataTracking } from '@/composables/aegis/useAegisMetadataTr
 
 import {
   getFlaw,
-  getFlawBugzillaLink,
   getFlawOsimLink,
   postFlaw,
   putFlaw,
@@ -176,7 +175,6 @@ export function useFlawModel() {
   const router = useRouter();
   const { saveDraftFlaw } = useDraftFlawStore();
 
-  const bugzillaLink = computed(() => getFlawBugzillaLink(flaw.value));
   const osimLink = computed(() => getFlawOsimLink(flaw.value.uuid));
   const isInTriageWithoutAffects = computed(() =>
     flaw.value.classification?.state === 'TRIAGE'
@@ -675,7 +673,6 @@ export function useFlawModel() {
     flawImpacts,
     flawIncidentStates,
     osimLink,
-    bugzillaLink,
     areLabelsUpdated,
     shouldCreateJiraTask,
     toggleShouldCreateJiraTask,

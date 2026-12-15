@@ -8,7 +8,6 @@ import { CommentTypeDisplay } from '@/composables/useFlawCommentsModel';
 
 import { CommentType, commentTooltips } from '@/constants';
 import { getJiraUser, jiraUserUrl } from '@/services/JiraService';
-import { osimRuntime } from '@/stores/osimRuntime';
 import { type ZodFlawCommentType } from '@/types/zodFlaw';
 import LoadingSpinner from '@/widgets/LoadingSpinner/LoadingSpinner.vue';
 
@@ -19,12 +18,6 @@ const props = defineProps<{
 const userDisplayNameCache: Record<string, string> = {};
 const parsedComments = ref<string[]>([]);
 const isParsingComments = ref(false);
-
-function linkify(text: string) {
-  const bugzillaLink = `${osimRuntime.value.backends.bugzilla}/show_bug.cgi?id=`;
-  const bugzillaRegex = /\[bug (\d+)\]/g;
-  return text.replace(bugzillaRegex, `<a target="_blank" href="${bugzillaLink}$1">[bug $1]</a>`);
-}
 
 async function resolveAccountId(accountId: string): Promise<string> {
   if (userDisplayNameCache[accountId]) {
@@ -56,7 +49,7 @@ watch(() => props.commentList, async (comments) => {
         .trim();
       return html;
     }
-    return linkify(sanitizeHtml(c.text ?? ''));
+    return sanitizeHtml(c.text ?? '');
   });
 
   isParsingComments.value = false;

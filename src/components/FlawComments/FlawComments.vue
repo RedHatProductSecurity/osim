@@ -15,7 +15,6 @@ import { orderCommentsByDate } from '@/utils/helpers';
 import { useSettingsStore } from '@/stores/SettingsStore';
 
 const props = defineProps<{
-  bugzillaLink: string;
   commentsByType: Record<CommentType, ZodFlawCommentType[]>;
   internalCommentsAvailable: boolean;
   isLoadingInternalComments: boolean;
@@ -79,12 +78,6 @@ const newCommentAllowed = computed(() =>
   ),
 );
 
-const showBugzillaLink = computed(() =>
-  props.commentsByType[CommentType.Private].length > 0
-  || props.commentsByType[CommentType.Public].length > 0
-  || props.commentsByType[CommentType.System].length > 0,
-);
-
 const showJiraLink = computed(() =>
   props.internalCommentsAvailable && props.commentsByType[CommentType.Internal].length > 0,
 );
@@ -105,8 +98,6 @@ const tabsTooltips = computed(() => {
     <h4>Comments</h4>
     <CommentsToolbar
       :newCommentAllowed
-      :showBugzillaLink
-      :bugzillaLink
       :showJiraLink
       :isSaving
       :taskKey

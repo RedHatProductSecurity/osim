@@ -80,7 +80,6 @@ const {
   addBlankReference,
   addFlawComment,
   areLabelsUpdated,
-  bugzillaLink,
   cancelAddAcknowledgment,
   cancelAddReference,
   cancelCollisionDialog,
@@ -301,14 +300,6 @@ const isArrayFieldValueAIBot = (fieldName: string, currentValue: null | string[]
           <div>
             <div class="d-flex justify-content-end align-items-center gap-2 mb-1">
               <UnprocessedFlawLabel :flaw="flaw" variant="inline" />
-              <a
-                v-if="flaw.meta_attr?.bz_id"
-                :href="bugzillaLink"
-                target="_blank"
-                rel="noopener noreferrer"
-              >
-                Open in Bugzilla <i class="bi-box-arrow-up-right ms-2" />
-              </a>
             </div>
             <a
               v-if="flaw.task_key"
@@ -400,7 +391,6 @@ const isArrayFieldValueAIBot = (fieldName: string, currentValue: null | string[]
             >
               <CveRequestForm
                 :embargoed="flaw.embargoed"
-                :bugzilla-link="bugzillaLink"
                 :osim-link="osimLink"
                 :subject="flaw.title"
                 :description="flaw.cve_description ?? ''"
@@ -420,7 +410,6 @@ const isArrayFieldValueAIBot = (fieldName: string, currentValue: null | string[]
             :shouldDisplayEmailNistForm
             :cveId="flaw.cve_id"
             :summary="flaw.comment_zero"
-            :bugzilla="bugzillaLink"
             :cvss="rhCvssString"
             :allCvss="flaw.cvss_scores"
             :nistCvss="nvdCvssString"
@@ -666,7 +655,6 @@ const isArrayFieldValueAIBot = (fieldName: string, currentValue: null | string[]
           :internalCommentsAvailable
           :isLoadingInternalComments
           :taskKey="flaw.task_key || ''"
-          :bugzillaLink
           :isSaving
           @comment:addFlawComment="addFlawComment"
           @loadInternalComments="loadInternalComments"

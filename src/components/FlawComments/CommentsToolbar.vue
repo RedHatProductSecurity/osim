@@ -6,13 +6,11 @@ import { useSettingsStore } from '@/stores/SettingsStore';
 import { CommentType } from '@/constants';
 
 defineProps<{
-  bugzillaLink: string;
   internalCommentsAvailable: boolean;
   isAddingNewComment: boolean;
   isSaving: boolean;
   newCommentAllowed: boolean;
   newCommentType: CommentType;
-  showBugzillaLink: boolean;
   showJiraLink: boolean;
   taskKey: null | string | undefined;
 }>();
@@ -56,14 +54,6 @@ const { settings } = storeToRefs(useSettingsStore());
       >
         Add Internal Comment
       </button>
-      <a
-        v-if="showBugzillaLink"
-        :href="bugzillaLink"
-        target="_blank"
-        class="btn tab-btn border border-secondary"
-      >
-        View in Bugzilla
-      </a>
       <a
         v-if="showJiraLink"
         :href="taskKey ? jiraTaskUrl(taskKey) : '#'"

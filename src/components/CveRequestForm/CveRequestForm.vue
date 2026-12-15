@@ -10,7 +10,6 @@ import { useUserStore } from '@/stores/UserStore';
 import { getDisplayedOsidbError } from '@/services/osidb-errors-helpers';
 
 const props = defineProps<{
-  bugzillaLink: string;
   description: string;
   embargoed: boolean;
   osimLink: string;
@@ -110,8 +109,7 @@ function closeModal() {
         <div class="osim-input mb-3 border-start ps-3">
           <span class="form-label">Appendix</span>
           <p ref="appendixEl" class="form-control">
-            OSIM: <a :href="osimLink">{{ osimLink }}</a><br />
-            Bugzilla: <a :href="bugzillaLink">{{ bugzillaLink }}</a>
+            OSIM: <a :href="osimLink">{{ osimLink }}</a>
           </p>
         </div>
 

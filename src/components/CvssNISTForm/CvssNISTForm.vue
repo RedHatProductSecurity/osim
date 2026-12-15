@@ -8,7 +8,6 @@ import LabelTextarea from '@/widgets/LabelTextarea/LabelTextarea.vue';
 import { useUserStore } from '@/stores/UserStore';
 
 const props = defineProps<{
-  bugzilla?: string;
   cveId?: null | string;
   cvss?: string;
   nistCvss?: string;
@@ -30,7 +29,6 @@ and we would appreciate your consideration and review.
 
 CVE : ${props.cveId}
 
-Red Hat Bugzilla: ${props.bugzilla}
 NVD Page: https://nvd.nist.gov/vuln/detail/${props.cveId}
 Red Hat CVSS: ${props.cvss}
 NIST CVSS: ${props.nistCvss}

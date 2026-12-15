@@ -33,7 +33,6 @@ describe('flawComments', () => {
         internalCommentsAvailable: true,
         isLoadingInternalComments: false,
         taskKey: 'sampleKey',
-        bugzillaLink: 'sampleBzLink',
         isSaving: false,
       },
     });
@@ -104,7 +103,6 @@ describe('flawComments', () => {
         internalCommentsAvailable: false,
         isLoadingInternalComments: false,
         taskKey: 'sampleKey',
-        bugzillaLink: 'sampleBzLink',
         isSaving: false,
       },
     });
@@ -139,7 +137,6 @@ describe('flawComments', () => {
         internalCommentsAvailable: false,
         isLoadingInternalComments: false,
         taskKey: 'sampleKey',
-        bugzillaLink: 'sampleBzLink',
         isSaving: false,
       },
     });
@@ -165,7 +162,6 @@ describe('flawComments', () => {
         internalCommentsAvailable: true,
         isLoadingInternalComments: false,
         taskKey: 'sampleKey',
-        bugzillaLink: 'sampleBzLink',
         isSaving: false,
       },
     });
@@ -189,7 +185,6 @@ describe('flawComments', () => {
         internalCommentsAvailable: true,
         isLoadingInternalComments: false,
         taskKey: 'sampleKey',
-        bugzillaLink: 'sampleBzLink',
         isSaving: false,
       },
     });
@@ -242,7 +237,6 @@ describe('flawComments', () => {
         internalCommentsAvailable: false,
         isLoadingInternalComments: false,
         taskKey: 'sampleKey',
-        bugzillaLink: 'sampleBzLink',
         isSaving: false,
       },
     });
