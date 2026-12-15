@@ -12,7 +12,6 @@ class SettingsPage(BasePage):
 
     locators = {
         "jiraApiKeyText": ("XPATH", "//span[text()='JIRA API Key']"),
-        "bugzillaApiKeyText": ("XPATH", "//span[text()='Bugzilla API Key']"),
     }
 
     def set_api_key(self, type, value):

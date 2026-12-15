@@ -54,7 +54,6 @@ describe('navbar', () => {
         showNotifications: true,
       },
       apiKeys: {
-        bugzillaApiKey: '',
         jiraApiKey: '',
       },
       isLoadingApiKeys: false,
@@ -91,7 +90,6 @@ describe('navbar', () => {
     settingStore.$state = {
       settings: { ...defaultPersistentSettings, showNotifications: true },
       apiKeys: {
-        bugzillaApiKey: '',
         jiraApiKey: '',
       },
       isLoadingApiKeys: false,
@@ -133,7 +131,6 @@ describe('navbar', () => {
     settingStore.$state = {
       settings: defaultPersistentSettings,
       apiKeys: {
-        bugzillaApiKey: '',
         jiraApiKey: '',
       },
       isLoadingApiKeys: false,
@@ -170,7 +167,6 @@ describe('navbar', () => {
     settingStore.$state = {
       settings: defaultPersistentSettings,
       apiKeys: {
-        bugzillaApiKey: '',
         jiraApiKey: '',
       },
       isLoadingApiKeys: false,

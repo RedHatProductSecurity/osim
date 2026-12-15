@@ -34,7 +34,7 @@ const empty = () => ({ ok: true, status: 204, headers: new Map() }) as unknown a
 describe('jira close transition', () => {
   beforeAll(() => {
     createTestingPinia();
-    useSettingsStore().apiKeys = { jiraApiKey: 'test-token', bugzillaApiKey: '' };
+    useSettingsStore().apiKeys = { jiraApiKey: 'test-token' };
     // @ts-expect-error mutable in tests
     osimRuntime.value.backends.jira = 'https://jira.example.com';
   });

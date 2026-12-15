@@ -130,8 +130,7 @@ const router = createRouter({
 
 function areApiKeysNotSet(): boolean {
   const settingsStore = useSettingsStore();
-  const { bugzillaApiKey, jiraApiKey } = settingsStore.apiKeys;
-  return !bugzillaApiKey || !jiraApiKey;
+  return !settingsStore.apiKeys.jiraApiKey;
 }
 
 function apiKeysGuard(shouldRedirectToSettings = false) {

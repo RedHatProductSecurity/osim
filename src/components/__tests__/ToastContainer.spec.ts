@@ -35,7 +35,6 @@ describe('toastContainer', () => {
         showNotifications: true,
       },
       apiKeys: {
-        bugzillaApiKey: '',
         jiraApiKey: '',
       },
       isLoadingApiKeys: false,
@@ -77,7 +76,6 @@ describe('toastContainer', () => {
         showNotifications: true,
       },
       apiKeys: {
-        bugzillaApiKey: '',
         jiraApiKey: '',
       },
       isLoadingApiKeys: false,
@@ -101,7 +99,6 @@ describe('toastContainer', () => {
           showNotifications: false,
         },
         apiKeys: {
-          bugzillaApiKey: '',
           jiraApiKey: '',
         },
         isLoadingApiKeys: false,

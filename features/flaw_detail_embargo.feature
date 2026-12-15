@@ -2,7 +2,7 @@ Feature: Flaw detail testing on embargo flaw
 
     Background: Before run scenarios
       Given I am an analyst AND I am logged into OSIM
-      * I set the bugzilla api key and jira api key
+      * I set the jira api key
       * I go to an embargoed flaw detail page
 
     Scenario: Modify embargoed flaw with past public date

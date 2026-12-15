@@ -49,7 +49,7 @@ import { useUserStore } from '@/stores/UserStore';
 
 // In beforeAll/beforeEach:
 const settingsStore = useSettingsStore();
-settingsStore.apiKeys = { jiraApiKey: 'test-token', bugzillaApiKey: '' };
+settingsStore.apiKeys = { jiraApiKey: 'test-token' };
 const userStore = useUserStore();
 userStore.userEmail = 'test@example.com';
 ```

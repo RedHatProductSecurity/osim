@@ -9,10 +9,10 @@ const subject = mount(Settings, {
 });
 
 describe('settings', () => {
-  it('renders 2 inputs', () => {
+  it('renders 1 input', () => {
     const inputs = subject.findAll('input.form-control');
     expect(subject.find('div.osim-content.container')).toBeTruthy();
-    expect(inputs.length).toBe(2);
+    expect(inputs.length).toBe(1);
     expect(
       inputs.every(
         input =>

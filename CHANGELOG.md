@@ -1,5 +1,10 @@
 # OSIM Changelog
 
+## [Unreleased]
+
+### Removed
+* Deprecate the Bugzilla integration: remove the BZ API key, Bugzilla links from the flaw form, and the flaw Bugzilla link builder (`OSIDB-5989`)
+
 ## [2026.12.1]
 
 ### Added

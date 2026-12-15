@@ -16,7 +16,6 @@ from constants import (
     OSIDB_URL,
     OSIM_URL,
     SELENIUM_URL,
-    BUGZILLA_API_KEY,
     JIRA_API_KEY,
     FLAW_ID_KEY
 )
@@ -67,7 +66,6 @@ def set_api_keys(browser):
     home_page.click_btn("userBtn")
     home_page.click_btn("settingsBtn")
     settings_page = SettingsPage(browser)
-    settings_page.set_api_key('bugzilla', BUGZILLA_API_KEY)
     settings_page.set_api_key('jira', JIRA_API_KEY)
 
     # wait osim getting username from jira
