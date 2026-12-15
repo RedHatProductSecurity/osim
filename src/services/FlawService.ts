@@ -4,7 +4,6 @@ import type { ZodFlawCVSSType, ZodFlawType } from '@/types';
 import { isCvssWriteConflict } from '@/utils/cvssRebase';
 import { osidbFetch } from '@/services/OsidbAuthService';
 import router from '@/router';
-import { osimRuntime } from '@/stores/osimRuntime';
 
 const FLAW_LIST_FIELDS = [
   'cve_id',
@@ -50,7 +49,6 @@ export async function getFlaw(uuidOrCve: string, breakCache?: boolean): Promise<
     url: `/osidb/api/v2/flaws/${uuidOrCve}`,
     cache: breakCache ? 'no-cache' : 'default',
     params: {
-      include_meta_attr: 'bz_id',
       exclude_fields: 'affects',
     },
   }).then(response => response.data);
@@ -219,15 +217,6 @@ export async function postFlaw(requestBody: ZodFlawType) {
 export function getFlawOsimLink(flawUuid: string) {
   const osimPath = router.resolve({ name: 'flaw-details', params: { id: flawUuid } }).path;
   const link = window.location.protocol + '//' + window.location.host + osimPath;
-  return link;
-}
-
-export function getFlawBugzillaLink(flaw: ZodFlawType) {
-  let bzId = flaw.meta_attr?.bz_id;
-  if (!bzId) {
-    bzId = '0';
-  }
-  const link = osimRuntime.value.backends.bugzilla + '/show_bug.cgi?id=' + bzId;
   return link;
 }
 
