@@ -3,8 +3,9 @@ import { computed, defineComponent, h, nextTick, type App } from 'vue';
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
 import { createTestingPinia } from '@pinia/testing';
 
-import { pendingCvssConflict } from '@/composables/cvssConflictState';
 import FlawLabelsTable from '@/components/FlawLabels/FlawLabelsTable.vue';
+
+import { pendingCvssConflict } from '@/composables/cvssConflictState';
 import { useFlawModel } from '@/composables/useFlawModel';
 import { useAegisMetadataTracking } from '@/composables/aegis/useAegisMetadataTracking';
 import { useAegisSteeringNotes } from '@/composables/aegis/useAegisSteeringNotes';
@@ -1127,6 +1128,30 @@ describe('useFlawModel', () => {
       expect(model.collisionConflicts.value.map(item => item.id)).toContain('title');
       expect(flaw.value.title).toBe('Mine');
       expect(useFlaw().initialFlaw.value.title).toBe('altered');
+    });
+
+    it('keeps an unsaved title dirty after resolving only a label conflict', async () => {
+      const { flaw, initialFlaw, isFlawUpdated } = useFlaw();
+      const original = existingLabel('original');
+      const loaded = loadedWithLabels([original]);
+      const model = mountFlawModel();
+      const editor = useFlawLabels(loaded.labels ?? []);
+      editor.labels.value.first = { ...original, contributor: 'mine' };
+      editor.updatedLabels.value.add('first');
+      const server = { ...original, contributor: 'theirs' };
+      vi.mocked(updateLabel).mockRejectedValueOnce({ response: { status: 409 } });
+      vi.mocked(getFlaw).mockResolvedValue({ ...loaded, labels: [server] });
+
+      await model.updateFlaw();
+      expect(model.showCollisionDialog.value).toBe(true);
+      flaw.value.title = 'unsaved title';
+      expect(isFlawUpdated.value).toBe(true);
+      await model.confirmCollisionDialog({ 'first.contributor': 'server' });
+
+      expect(flaw.value.title).toBe('unsaved title');
+      expect(initialFlaw.value.title).toBe('altered');
+      expect(isFlawUpdated.value).toBe(true);
+      expect(model.showCollisionDialog.value).toBe(false);
     });
 
     it('preserves another pending label when a collision is resolved', async () => {

@@ -1,15 +1,15 @@
 <script setup lang="ts">
-import { computed } from 'vue';
+import { computed, ref, watch } from 'vue';
 
 import { StateEnum } from '@/generated-client';
 import type { ZodFlawType } from '@/types';
 import { FlawLabelTypeEnum } from '@/types/zodFlaw';
-import { watchedRef } from '@/utils/helpers';
 
 import FlawLabelsContributor from './FlawLabelsContributor.vue';
 
-const { contextLabels, initalLabel } = defineProps<{
+const props = defineProps<{
   contextLabels?: string[];
+  disabled?: boolean;
   initalLabel?: NonNullable<ZodFlawType['labels']>[number];
 }>();
 
@@ -18,14 +18,36 @@ const emit = defineEmits<{
   save: [label: Omit<NonNullable<ZodFlawType['labels']>[number], 'uuid'>];
 }>();
 
-const [labelState, hasStateChanged] = watchedRef<StateEnum>(initalLabel?.state ?? StateEnum.New);
-const [labelName, hasNameChanged] = watchedRef(initalLabel?.name ?? '');
-const [labelContributor, hasContributorChanged] = watchedRef(initalLabel?.contributor ?? '');
-const [labelType, hasTypeChanged] = watchedRef<FlawLabelTypeEnum>(
-  initalLabel?.type ?? FlawLabelTypeEnum.CONTEXT_BASED,
-);
+const labelState = ref<StateEnum>(props.initalLabel?.state ?? StateEnum.New);
+const labelName = ref(props.initalLabel?.name ?? '');
+const labelContributor = ref(props.initalLabel?.contributor ?? '');
+const contributorDraft = ref(labelContributor.value);
+const labelType = ref<FlawLabelTypeEnum>(props.initalLabel?.type ?? FlawLabelTypeEnum.CONTEXT_BASED);
+const hasChanges = computed(() => labelState.value !== (props.initalLabel?.state ?? StateEnum.New)
+  || labelName.value !== (props.initalLabel?.name ?? '')
+  || labelContributor.value !== (props.initalLabel?.contributor ?? '')
+  || labelType.value !== (props.initalLabel?.type ?? FlawLabelTypeEnum.CONTEXT_BASED));
 
-const isNewLabel = computed(() => !initalLabel);
+const needsNewChoice = ref(false);
+watch(() => props.initalLabel, (server, previous) => {
+  if (!server || !previous || server === previous) return;
+  if (server.uuid !== previous.uuid || server.type !== previous.type
+    || server.name !== previous.name
+    || (labelState.value !== (previous.state ?? StateEnum.New)
+    && server.state !== previous.state && server.state !== labelState.value)
+    || (contributorDraft.value !== (previous.contributor ?? '')
+    && server.contributor !== previous.contributor && (server.contributor ?? '') !== contributorDraft.value)) {
+    needsNewChoice.value = true;
+    return;
+  }
+  if (labelState.value === (previous.state ?? StateEnum.New)) labelState.value = server.state ?? StateEnum.New;
+  if (labelContributor.value === (previous.contributor ?? '')
+    && contributorDraft.value === (previous.contributor ?? '')) {
+    labelContributor.value = server.contributor ?? '';
+  }
+});
+
+const isNewLabel = computed(() => !props.initalLabel);
 const isAliasType = computed(() => labelType.value === FlawLabelTypeEnum.ALIAS);
 const isBuType = computed(() => labelType.value === FlawLabelTypeEnum.BU);
 const isWorkflowType = computed(() => labelType.value === FlawLabelTypeEnum.WORKFLOW);
@@ -37,15 +59,9 @@ const isNonEditableType = computed(() =>
 const isStateEditable = computed(() => !isNonEditableType.value && !isBuType.value);
 
 const emitSave = () => {
+  if (needsNewChoice.value) return;
   // if nothing changed, do not emit save
-  if (
-    !hasStateChanged.value
-    && !hasNameChanged.value
-    && !hasContributorChanged.value
-    && !hasTypeChanged.value
-  ) {
-    return emit('cancel');
-  }
+  if (!hasChanges.value) return emit('cancel');
 
   // if label name is empty, do nothing
   if (!labelName.value) {
@@ -53,11 +69,11 @@ const emitSave = () => {
   }
 
   emit('save', {
-    ...initalLabel,
+    ...props.initalLabel,
     state: isNonEditableType.value ? undefined : labelState.value,
     name: labelName.value,
     contributor: isNonEditableType.value ? undefined : labelContributor.value,
-    relevant: isNonEditableType.value ? undefined : (initalLabel?.relevant ?? true),
+    relevant: isNonEditableType.value ? undefined : (props.initalLabel?.relevant ?? true),
     type: labelType.value,
   });
 };
@@ -65,7 +81,12 @@ const emitSave = () => {
 
 <template>
   <td>
-    <select v-if="isStateEditable" v-model="labelState" class="form-select">
+    <select
+      v-if="isStateEditable"
+      v-model="labelState"
+      class="form-select"
+      :disabled="disabled"
+    >
       <option
         v-for="state in StateEnum"
         :key="state"
@@ -82,6 +103,7 @@ const emitSave = () => {
       v-if="isNewLabel"
       v-model="labelType"
       class="form-select"
+      :disabled="disabled"
       title="Label type"
     >
       <option :value="FlawLabelTypeEnum.ALIAS">alias</option>
@@ -106,6 +128,7 @@ const emitSave = () => {
     <template v-else-if="isAliasType || isWorkflowType">
       <input
         v-model="labelName"
+        :disabled="disabled"
         type="text"
         class="form-control"
         :placeholder="isWorkflowType ? 'Enter workflow label name' : 'Enter alias name'"
@@ -117,10 +140,11 @@ const emitSave = () => {
       <select
         v-model="labelName"
         class="form-select"
+        :disabled="disabled"
         required
       >
         <option
-          v-for="label in contextLabels"
+          v-for="label in props.contextLabels"
           :key="label"
           :value="label"
         >{{ label }}</option>
@@ -128,14 +152,20 @@ const emitSave = () => {
     </template>
   </td>
   <td>
-    <FlawLabelsContributor v-if="!isNonEditableType" v-model="labelContributor" />
+    <FlawLabelsContributor
+      v-if="!isNonEditableType"
+      v-model="labelContributor"
+      v-model:draft="contributorDraft"
+      :disabled="disabled"
+    />
   </td>
   <td>
     <div class="actions">
       <button
         type="button"
         class="btn btn-sm btn-dark"
-        title="Save"
+        :title="needsNewChoice ? 'Cancel and reopen to review the changed server label' : 'Save'"
+        :disabled="disabled || needsNewChoice"
         @click="emitSave"
       >
         <i class="bi bi-check2" />
@@ -144,6 +174,7 @@ const emitSave = () => {
         type="button"
         class="btn btn-sm btn-dark"
         title="Cancel"
+        :disabled="disabled"
         @click="emit('cancel')"
       >
         <i class="bi bi-x" />

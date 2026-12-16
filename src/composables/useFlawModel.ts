@@ -31,7 +31,7 @@ import {
   type CollisionChoice,
   type FlawRebaseField,
 } from '@/utils/flawRebase';
-import { deepCopyFromRaw, mergeBy } from '@/utils/helpers';
+import { deepCopyFromRaw, jsonEquals, mergeBy } from '@/utils/helpers';
 import {
   flawSources,
   flawImpacts,
@@ -88,14 +88,17 @@ export function useFlawModel() {
     setLateFlawField,
     syncSavedLabels,
   } = useFlaw();
-  const isSaving = ref(false);
-  let activeSaves = 0;
+  const savingRelated = ref(false);
+  const activeSaves = ref(0);
+  const isSaving = computed({
+    get: () => activeSaves.value > 0 || savingRelated.value,
+    set: (saving: boolean) => { savingRelated.value = saving; },
+  });
   function beginSave() {
-    activeSaves++;
-    isSaving.value = true;
+    activeSaves.value++;
   }
   function endSave() {
-    isSaving.value = --activeSaves > 0;
+    activeSaves.value--;
   }
   const { addToast } = useToastStore();
   const { adopted, pendingFlawConflict, resolveFlawSave } = useCollisionConflict();
@@ -220,6 +223,7 @@ export function useFlawModel() {
   }
 
   async function createFlaw() {
+    if (isSaving.value) return;
     beginSave();
 
     const validatedFlaw = validate();
@@ -429,13 +433,25 @@ export function useFlawModel() {
   function reconcileSavedLabels(updated: ZodFlawType) {
     const baseline = initialFlaw.value.labels ?? [];
     const pending = areLabelsUpdated.value || pendingFlawConflict.value || pendingAffectConflict.value;
-    if (pending && !pendingFlawConflict.value) acceptServerFlaw(updated);
+    const edits = Object.fromEntries(Object.keys(flaw.value)
+      .filter(key => key !== 'labels' && !jsonEquals(
+        flaw.value[key as keyof ZodFlawType], initialFlaw.value[key as keyof ZodFlawType],
+      )).map(key => [key, deepCopyFromRaw(flaw.value[key as keyof ZodFlawType])]));
+    const overlap = Object.keys(edits).some((key) => {
+      const field = key as keyof ZodFlawType;
+      return !jsonEquals(updated[field], initialFlaw.value[field]) && !jsonEquals(updated[field], flaw.value[field]);
+    });
+    if (pending && !pendingFlawConflict.value && !overlap) {
+      acceptServerFlaw(updated);
+      Object.assign(flaw.value, edits);
+    }
     const mergedLabels = mergeSavedLabels(updated.labels ?? [], baseline);
-    if (pending) {
+    if (pending || overlap) {
       flaw.value.labels?.splice(0, flaw.value.labels.length, ...mergedLabels);
       syncSavedLabels(mergedLabels);
     } else {
       setFlaw({ ...updated, affects: flaw.value.affects, labels: mergedLabels });
+      Object.assign(flaw.value, edits);
     }
   }
 
@@ -757,6 +773,7 @@ export function useFlawModel() {
         if (!labelConflicts.value.length) afterSuccessQueue.push(() => {
           if (!sameEditor()) return;
           if (Object.keys(resolvedLabels.value).length) {
+            if (!updatedFlaw) return;
             reconcileSavedLabels(updatedFlaw);
           } else {
             setFlaw({
@@ -794,7 +811,7 @@ export function useFlawModel() {
 
   async function afterSaveSuccess(queue?: (() => void)[]) {
     if (!queue) {
-      if (!activeSaves) isSaving.value = false;
+      savingRelated.value = false;
       return;
     }
     try {

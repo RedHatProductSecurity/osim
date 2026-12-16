@@ -51,6 +51,7 @@ const pendingConflict = ref<Record<string, {
   mine: ZodFlawLabelType;
   name: string;
   server?: ZodFlawLabelType;
+  superseded?: string[];
 }>>({});
 
 function initLabels(labelArray: null | undefined | ZodFlawLabelType[]) {
@@ -92,7 +93,7 @@ export function useFlawLabels(initialLabels?: MaybeRef<ZodFlawLabelType[]>) {
 
   function applyConfirmedLabels(current: ZodFlawLabelType[]) {
     const accepted = resolvedLabels.value;
-    return finishSavedLabels([...current.filter(label => !(label.name in accepted)
+    return finishSavedLabels([...current.filter(label => !Object.keys(accepted).includes(label.name)
       && !resolvedDeletedUuids.value.has(label.uuid ?? '')),
     ...Object.values(accepted).filter((label): label is ZodFlawLabelType => label !== undefined)]);
   }
@@ -103,7 +104,7 @@ export function useFlawLabels(initialLabels?: MaybeRef<ZodFlawLabelType[]>) {
     const freshByName = Object.fromEntries(refreshed.map(label => [label.name, label]));
     for (const name of new Set([...Object.keys(labels.value), ...Object.keys(freshByName)])) {
       if (!pendingNames.has(name)) {
-        if (freshByName[name]) labels.value[name] = freshByName[name];
+        if (Object.hasOwn(freshByName, name)) labels.value[name] = freshByName[name];
         else delete labels.value[name];
       }
     }
@@ -120,7 +121,8 @@ export function useFlawLabels(initialLabels?: MaybeRef<ZodFlawLabelType[]>) {
     const originals = new Map(baseline.map(label => [label.name, label]));
     const retained = refreshed.map((server) => {
       const saved = accepted[server.name];
-      return saved && server.uuid && server.uuid === originals.get(server.name)?.uuid && saved.uuid !== server.uuid
+      return saved && server.uuid && saved.uuid !== server.uuid
+        && (server.uuid === originals.get(server.name)?.uuid || resolvedDeletedUuids.value.has(server.uuid))
         ? saved
         : server;
     }).filter(server => !resolvedDeletedUuids.value.has(server.uuid ?? ''));
@@ -128,22 +130,15 @@ export function useFlawLabels(initialLabels?: MaybeRef<ZodFlawLabelType[]>) {
       .filter((label): label is ZodFlawLabelType => label !== undefined
       && (resolvedWrites.value.has(label.name) || retained.some(server => server.name === label.name))
       && !retained.some(server => server.name === label.name && server.uuid !== label.uuid));
-    const newer = (label: ZodFlawLabelType) => {
-      const before = beforeWrites.value[label.name];
-      const saved = accepted[label.name];
-      // Labels have no revision, so exclude both known stale snapshots after a retry.
-      return !!before && !!saved && resolvedWrites.value.has(label.name) && saved.uuid === label.uuid
-        && !jsonEquals(label, originals.get(label.name)) && !jsonEquals(label, before) && !jsonEquals(label, saved);
-    };
     const merged = [
-      ...retained.filter(label => !((label.name in accepted && !accepted[label.name])
+      ...retained.filter(label => !((Object.keys(accepted).includes(label.name) && !accepted[label.name])
       && !refreshed.some(server => server.name === label.name
       && server.uuid !== originals.get(label.name)?.uuid))
-      && (!resolvedWrites.value.has(label.name) || accepted[label.name]?.uuid !== label.uuid || newer(label)
+      && (!resolvedWrites.value.has(label.name) || accepted[label.name]?.uuid !== label.uuid
       || jsonEquals(label, accepted[label.name]))),
       ...acceptedRows.filter(label => !retained.some(server => server.name === label.name)
       || (resolvedWrites.value.has(label.name) && retained.some(server => server.uuid === label.uuid
-      && !newer(server) && !jsonEquals(server, label)))),
+      && !jsonEquals(server, label)))),
     ];
     return finishSavedLabels(merged);
   }
@@ -255,7 +250,8 @@ export function useFlawLabels(initialLabels?: MaybeRef<ZodFlawLabelType[]>) {
         const base = loadedLabels[operation.name];
         const mine = labels.value[operation.name];
         if (operation.kind === 'delete' && !server) {
-          operation.onSuccess();
+          if (response?.status === 404) operation.onSuccess();
+          else hasErrors = true; // A 409 plus a missing read does not confirm deletion.
           continue;
         }
         if (mine.type !== FlawLabelTypeEnum.ALIAS && mine.type !== FlawLabelTypeEnum.CONTEXT_BASED
@@ -289,19 +285,43 @@ export function useFlawLabels(initialLabels?: MaybeRef<ZodFlawLabelType[]>) {
           } else hasErrors = true;
           continue;
         }
-        const { edits, identical, overlaps } = compareLabelFields(base, mine, server);
+        const { identical, overlaps } = compareLabelFields(base, mine, server);
         if (overlaps.length) {
           recheckLabels.delete(operation.name);
           for (const field of overlaps) conflict(field, mine[field], server[field], server);
           continue;
         }
-        if (identical) {
+        if (identical && response?.status !== 404) {
           recheckLabels.delete(operation.name);
           labels.value[operation.name] = server;
-          operation.onSuccess(server);
+          resolvedLabels.value[operation.name] = server;
+          updatedLabels.value.delete(operation.name);
+          loadedLabels[operation.name] = deepCopyFromRaw(server);
           continue;
         }
-        const payload = { ...server, ...Object.fromEntries(edits.map(field => [field, mine[field]])) };
+        // The comparison read can be shared across operations; recheck just before this retry.
+        const latest = (await getFlaw(flawUuid, true)).labels?.find(label => label.name === operation.name);
+        if (!sameEditor()) return { hasErrors: true };
+        if (!latest || latest.uuid !== base.uuid) {
+          recheckLabels.delete(operation.name);
+          conflict('update', mine, latest, latest);
+          continue;
+        }
+        const checked = compareLabelFields(base, mine, latest);
+        if (checked.overlaps.length) {
+          recheckLabels.delete(operation.name);
+          for (const field of checked.overlaps) conflict(field, mine[field], latest[field], latest);
+          continue;
+        }
+        if (checked.identical) {
+          recheckLabels.delete(operation.name);
+          labels.value[operation.name] = latest;
+          resolvedLabels.value[operation.name] = latest;
+          updatedLabels.value.delete(operation.name);
+          loadedLabels[operation.name] = deepCopyFromRaw(latest);
+          continue;
+        }
+        const payload = { ...latest, ...Object.fromEntries(checked.edits.map(field => [field, mine[field]])) };
         let saved: { data?: ZodFlawLabelType } | undefined;
         try {
           saved = await updateLabel(flawUuid, payload) as { data?: ZodFlawLabelType } | undefined;
@@ -326,7 +346,7 @@ export function useFlawLabels(initialLabels?: MaybeRef<ZodFlawLabelType[]>) {
         recheckLabels.delete(operation.name);
         labels.value[operation.name] = saved?.data ?? payload;
         operation.onSuccess(labels.value[operation.name]);
-        beforeWrites.value[operation.name] = deepCopyFromRaw(server);
+        beforeWrites.value[operation.name] = deepCopyFromRaw(latest);
       } catch {
         hasErrors = true;
       }
@@ -365,25 +385,25 @@ export function useFlawLabels(initialLabels?: MaybeRef<ZodFlawLabelType[]>) {
             // Keep the pending edit and dialog; choices made against the old value are no longer valid.
             pendingConflict.value[name] = { ...operation,
               server,
+              superseded: operation.server?.uuid && operation.server.uuid !== server?.uuid
+                ? [...(operation.superseded ?? []), operation.server.uuid]
+                : operation.superseded,
               lastSeenUuid: server?.uuid ?? operation.lastSeenUuid ?? operation.server?.uuid };
-            const replaced = operation.kind === 'update' && server?.uuid !== loadedLabels[name]?.uuid;
-            labelConflicts.value = replaced
-              ? [...labelConflicts.value.filter(item => item.name !== name),
-                  { name, field: 'update', mine: operation.mine, server }]
-              : labelConflicts.value.map((item) => {
-                if (item.name !== name) return item;
-                const wholeLabel = server?.type !== operation.mine.type
-                  || item.field === 'create' || item.field === 'delete' || item.field === 'update';
-                return { ...item, server: wholeLabel ? server : server?.[item.field as keyof ZodFlawLabelType] };
-              });
-            if (operation.kind === 'update' && server && server.uuid === loadedLabels[name]?.uuid) {
+            let current: LabelConflict[];
+            if (operation.kind !== 'update') {
+              current = [{ name, field: operation.kind, mine: operation.mine, server }];
+            } else if (!server || server.uuid !== loadedLabels[name]?.uuid || server.type !== operation.mine.type) {
+              current = [{ name, field: 'update', mine: operation.mine, server }];
+            } else {
               const { overlaps } = compareLabelFields(loadedLabels[name], operation.mine, server);
-              for (const field of overlaps) {
-                if (!labelConflicts.value.some(item => item.name === name && item.field === field)) {
-                  labelConflicts.value.push({ name, field, mine: operation.mine[field], server: server[field] });
-                }
+              current = overlaps.map(field => ({ name, field, mine: operation.mine[field], server: server[field] }));
+              if (!current.length) {
+                // No choice is needed; the next Save can rebase the queued edit.
+                recheckLabels.add(name);
+                delete pendingConflict.value[name];
               }
             }
+            labelConflicts.value = [...labelConflicts.value.filter(item => item.name !== name), ...current];
             return 'changed';
           }
           if (server && server.type !== operation.mine.type
@@ -462,6 +482,9 @@ export function useFlawLabels(initialLabels?: MaybeRef<ZodFlawLabelType[]>) {
             resolvedWrites.value.add(name);
             if (server) beforeWrites.value[name] = deepCopyFromRaw(server);
           }
+          for (const uuid of operation.superseded ?? []) {
+            if (uuid !== server?.uuid) resolvedDeletedUuids.value.add(uuid);
+          }
           if (removedUuid) resolvedDeletedUuids.value.add(removedUuid);
           if (operation.kind === 'delete' && takeMine && server?.uuid) resolvedDeletedUuids.value.add(server.uuid);
         } catch {
@@ -476,7 +499,7 @@ export function useFlawLabels(initialLabels?: MaybeRef<ZodFlawLabelType[]>) {
 
   function cancelLabelConflict() {
     if (resolvingConflict) return;
-    recheckLabels.clear();
+    for (const name of updatedLabels.value) recheckLabels.add(name);
     pendingConflict.value = {};
     labelConflicts.value = [];
   }

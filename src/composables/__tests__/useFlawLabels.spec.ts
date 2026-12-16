@@ -62,6 +62,18 @@ describe('useFlawLabels', () => {
     expect(model.labels.value[baseLabel.name]).toEqual(baseLabel);
   });
 
+  it('refreshes and removes a constructor label without retaining inherited values', async () => {
+    const { useFlawLabels } = await useMocks();
+    const model = useFlawLabels([]);
+    const named = { ...baseLabel, name: 'constructor' };
+
+    model.syncResolvedLabels([named]);
+    expect(Object.values(model.labels.value)).toEqual([named]);
+    model.syncResolvedLabels([]);
+    expect(Object.keys(model.labels.value)).toEqual([]);
+    expect(Object.values(model.labels.value)).toEqual([]);
+  });
+
   it('initializes labels correctly', async () => {
     const initialLabels = [baseLabel];
     const { useFlawLabels } = await useMocks();
@@ -193,7 +205,18 @@ describe('useFlawLabels', () => {
       expect(model.updatedLabels.value.has(existing.name)).toBe(false);
     });
 
-    it('reports an unrelated failure even when a stale delete was already completed', async () => {
+    it('keeps a 409 deletion pending when the refresh omits its row', async () => {
+      const model = await pendingDelete(existing);
+      vi.mocked(deleteLabel).mockRejectedValueOnce(stale);
+      latest([]);
+
+      expect(await model.updateLabels()).toEqual({ hasErrors: true });
+      expect(model.deletedLabels.value.has(existing.name)).toBe(true);
+      expect(model.labels.value[existing.name]).toEqual(existing);
+      expect(model.resolvedDeletedUuids.value.size).toBe(0);
+    });
+
+    it('reports an unrelated failure even when a stale delete remains pending', async () => {
       const model = await pendingDelete(existing);
       model.labels.value.other = { ...baseLabel, name: 'other' };
       model.newLabels.value.add('other');
@@ -203,7 +226,7 @@ describe('useFlawLabels', () => {
 
       expect(await model.updateLabels()).toEqual({ hasErrors: true });
       expect(model.newLabels.value.has('other')).toBe(true);
-      expect(model.deletedLabels.value.size).toBe(0);
+      expect(model.deletedLabels.value.has(existing.name)).toBe(true);
     });
 
     it('accepts a deletion during retry without asking twice', async () => {
@@ -216,8 +239,22 @@ describe('useFlawLabels', () => {
       expect(await model.resolveLabelConflict({ [`${existing.name}.update`]: 'server' })).toBe(true);
     });
 
+    it('rereads immediately before a rebased retry and keeps intervening server fields', async () => {
+      const model = await pendingEdit(existing, { state: StateEnum.Req });
+      const compared = { ...existing, contributor: 'first' };
+      const latestRow = { ...existing, contributor: 'second' };
+      latest([compared]);
+      latest([latestRow]);
+      vi.mocked(updateLabel).mockRejectedValueOnce(stale).mockResolvedValueOnce(undefined);
+
+      expect(await model.updateLabels()).toEqual({ hasErrors: false });
+      expect(updateLabel).toHaveBeenLastCalledWith(sampleFlawRequired.uuid,
+        { ...latestRow, state: StateEnum.Req });
+    });
+
     it('retries a disjoint change using the fresh label and preserves server fields', async () => {
       const model = await pendingEdit(existing, { contributor: 'mine' });
+      latest([{ ...existing, state: StateEnum.Req }]);
       latest([{ ...existing, state: StateEnum.Req }]);
       vi.mocked(updateLabel).mockRejectedValueOnce(stale).mockResolvedValueOnce(undefined);
 
@@ -258,6 +295,7 @@ describe('useFlawLabels', () => {
 
       model.labels.value[existing.name] = { ...existing };
       model.updatedLabels.value.add(existing.name);
+      latest([{ ...existing, state: StateEnum.Req }]);
       latest([{ ...existing, state: StateEnum.Req }]);
       expect(await model.updateLabels()).toEqual({ hasErrors: false });
       expect(updateLabel).toHaveBeenLastCalledWith(sampleFlawRequired.uuid, existing);
@@ -308,6 +346,7 @@ describe('useFlawLabels', () => {
       const disjoint = { ...existing, state: StateEnum.Req };
       const overlapping = { ...disjoint, contributor: 'theirs' };
       latest([disjoint]);
+      latest([disjoint]);
       latest([overlapping]);
       vi.mocked(updateLabel).mockRejectedValueOnce(stale).mockRejectedValueOnce(stale);
 
@@ -325,6 +364,7 @@ describe('useFlawLabels', () => {
       const bu = { ...existing, type: FlawLabelTypeEnum.BU };
       const model = await pendingEdit(bu, { contributor: 'mine' });
       const server = { ...bu, state: StateEnum.Req };
+      latest([server]);
       latest([server]);
       vi.mocked(updateLabel).mockRejectedValueOnce(stale).mockResolvedValueOnce(undefined);
       expect(await model.updateLabels()).toEqual({ hasErrors: false });
@@ -358,11 +398,11 @@ describe('useFlawLabels', () => {
       const model = await pendingEdit(existing, { contributor: 'mine' });
       latest([{ ...existing, state: StateEnum.Req }]);
       vi.mocked(getFlaw).mockRejectedValueOnce(new Error('read failed'));
-      vi.mocked(updateLabel).mockRejectedValueOnce(stale).mockRejectedValueOnce(stale);
+      vi.mocked(updateLabel).mockRejectedValueOnce(stale);
       expect(await model.updateLabels()).toEqual({ hasErrors: true });
       latest([{ ...existing, contributor: 'theirs' }]);
       expect(await model.updateLabels()).toEqual({ hasErrors: true });
-      expect(updateLabel).toHaveBeenCalledTimes(2);
+      expect(updateLabel).toHaveBeenCalledTimes(1);
       expect(model.labelConflicts.value).toMatchObject([{ field: 'contributor', server: 'theirs' }]);
     });
 
@@ -450,6 +490,28 @@ describe('useFlawLabels', () => {
       expect(model.updatedLabels.value.has(existing.name)).toBe(true);
     });
 
+    it.each([
+      [false, false], [true, false], [false, true], [true, true],
+    ])('retains identical edits (recheck=%s, refreshed=%s)', async (recheck, refreshed) => {
+      const model = await pendingEdit(existing, { state: StateEnum.Req });
+      const accepted = { ...existing, state: StateEnum.Req, contributor: 'accepted' };
+      latest([recheck ? existing : accepted]);
+      if (recheck) latest([accepted]);
+      vi.mocked(updateLabel).mockRejectedValueOnce(stale);
+
+      expect(await model.updateLabels()).toEqual({ hasErrors: false });
+      expect(updateLabel).toHaveBeenCalledTimes(1);
+      expect(model.updatedLabels.value.size).toBe(0);
+      expect(model.resolvedLabels.value[existing.name]).toEqual(accepted);
+      expect(model.resolvedWrites.value.size).toBe(0);
+      const newer = { ...accepted, state: StateEnum.Done, contributor: 'newer' };
+      const result = refreshed
+        ? model.mergeSavedLabels([newer], [existing])
+        : model.applyConfirmedLabels([existing]);
+      expect(result).toEqual([refreshed ? newer : accepted]);
+      expect(model.labels.value[existing.name]).toEqual(refreshed ? newer : accepted);
+    });
+
     it('accepts an identical server edit without a retry', async () => {
       const model = await pendingEdit(existing, { contributor: 'same' });
       latest([{ ...existing, contributor: 'same' }]);
@@ -466,6 +528,7 @@ describe('useFlawLabels', () => {
       model.labels.value[existing.name] = { ...existing, contributor: 'mine' };
       model.updatedLabels.value.add(existing.name);
       latest([{ ...existing, state: StateEnum.Req }]);
+      latest([{ ...existing, state: StateEnum.Req }]);
       vi.mocked(updateLabel).mockRejectedValueOnce(stale).mockImplementationOnce(async () => {
         useFlaw().setFlaw({ ...useFlaw().flaw.value, uuid: 'another-flaw' });
         const other = useFlawLabels([existing]);
@@ -473,7 +536,35 @@ describe('useFlawLabels', () => {
       });
 
       expect(await model.updateLabels()).toEqual({ hasErrors: true });
+      expect(updateLabel).toHaveBeenCalledTimes(2);
+      expect(useFlaw().flaw.value.uuid).toBe('another-flaw');
       expect(model.updatedLabels.value.has(existing.name)).toBe(true);
+    });
+
+    it('rechecks a cancelled overlap before allowing the next Save to write', async () => {
+      const model = await conflictingEdit(existing, { contributor: 'mine' },
+        { ...existing, contributor: 'theirs' });
+      model.cancelLabelConflict();
+      latest([{ ...existing, contributor: 'theirs' }]);
+
+      expect(await model.updateLabels()).toEqual({ hasErrors: true });
+      expect(updateLabel).toHaveBeenCalledTimes(1);
+      expect(model.labelConflicts.value).toMatchObject([{ field: 'contributor', server: 'theirs' }]);
+      expect(model.updatedLabels.value.has(existing.name)).toBe(true);
+    });
+
+    it('rebases a disjoint edit after cancelling a conflict', async () => {
+      const model = await conflictingEdit(existing, { contributor: 'mine' },
+        { ...existing, contributor: 'theirs' });
+      model.cancelLabelConflict();
+      const disjoint = { ...existing, state: StateEnum.Req };
+      latest([disjoint]);
+      latest([disjoint]);
+      vi.mocked(updateLabel).mockResolvedValueOnce(undefined);
+
+      expect(await model.updateLabels()).toEqual({ hasErrors: false });
+      expect(updateLabel).toHaveBeenLastCalledWith(sampleFlawRequired.uuid,
+        { ...disjoint, contributor: 'mine' });
     });
 
     it('keeps a successfully created label editable when another label conflicts', async () => {
@@ -493,7 +584,9 @@ describe('useFlawLabels', () => {
       model.updatedLabels.value.add('new');
       vi.mocked(updateLabel).mockResolvedValueOnce(undefined);
       model.cancelLabelConflict();
-      expect(await model.updateLabels()).toEqual({ hasErrors: false });
+      latest([{ ...existing, contributor: 'theirs' }, persisted]);
+      latest([{ ...existing, contributor: 'theirs' }, persisted]);
+      expect(await model.updateLabels()).toEqual({ hasErrors: true });
       expect(updateLabel).toHaveBeenCalledWith(sampleFlawRequired.uuid,
         expect.objectContaining({ uuid: 'created-uuid', contributor: 'later' }));
     });
@@ -875,6 +968,51 @@ describe('useFlawLabels', () => {
       expect(model.labels.value[existing.name]).toEqual(replacement);
     });
 
+    it('keeps one whole-label choice until the original UUID returns', async () => {
+      const model = await conflictingEdit(existing, { contributor: 'mine' },
+        { ...existing, contributor: 'theirs' });
+      latest([]);
+      expect(await model.resolveLabelConflict({ 'test-label.contributor': 'server' })).toBe('changed');
+      expect(model.labelConflicts.value).toMatchObject([{ field: 'update', server: undefined }]);
+      latest([{ ...existing, contributor: 'third' }]);
+      expect(await model.resolveLabelConflict({ 'test-label.update': 'server' })).toBe('changed');
+      expect(model.labelConflicts.value).toEqual([{
+        name: existing.name, field: 'contributor', mine: 'mine', server: 'third',
+      }]);
+      latest([{ ...existing, contributor: 'third' }]);
+      expect(await model.resolveLabelConflict({ 'test-label.contributor': 'server' })).toBe(true);
+      expect(model.labels.value[existing.name].contributor).toBe('third');
+    });
+
+    it('drops an obsolete overlap when the server changes it to our value', async () => {
+      const model = await conflictingEdit(existing, { contributor: 'mine', state: StateEnum.Req },
+        { ...existing, contributor: 'theirs', state: StateEnum.Done });
+      latest([{ ...existing, contributor: 'mine', state: StateEnum.Done }]);
+      expect(await model.resolveLabelConflict({
+        'test-label.contributor': 'server', 'test-label.state': 'server',
+      })).toBe('changed');
+      expect(model.labelConflicts.value).toEqual([{
+        name: existing.name, field: 'state', mine: StateEnum.Req, server: StateEnum.Done,
+      }]);
+      latest([{ ...existing, contributor: 'mine', state: StateEnum.Done }]);
+      expect(await model.resolveLabelConflict({ 'test-label.state': 'server' })).toBe(true);
+      expect(model.labels.value[existing.name]).toMatchObject({ contributor: 'mine', state: StateEnum.Done });
+    });
+
+    it('rebases the next Save when all field overlaps disappear', async () => {
+      const model = await conflictingEdit(existing, { contributor: 'mine' },
+        { ...existing, contributor: 'theirs' });
+      const server = { ...existing, state: StateEnum.Req };
+      latest([server]);
+      expect(await model.resolveLabelConflict({ 'test-label.contributor': 'server' })).toBe('changed');
+      expect(model.labelConflicts.value).toEqual([]);
+      latest([server]);
+      latest([server]);
+      expect(await model.updateLabels()).toEqual({ hasErrors: false });
+      expect(updateLabel).toHaveBeenLastCalledWith(sampleFlawRequired.uuid,
+        { ...server, contributor: 'mine' });
+    });
+
     it('adds a new overlap when another field changes while the dialog is open', async () => {
       const model = await conflictingEdit(existing,
         { state: StateEnum.Req, contributor: 'mine' }, { ...existing, contributor: 'theirs' });
@@ -882,8 +1020,8 @@ describe('useFlawLabels', () => {
 
       expect(await model.resolveLabelConflict({ 'test-label.contributor': 'mine' })).toBe('changed');
       expect(model.labelConflicts.value).toEqual([
-        { name: existing.name, field: 'contributor', mine: 'mine', server: 'third' },
         { name: existing.name, field: 'state', mine: StateEnum.Req, server: StateEnum.Done },
+        { name: existing.name, field: 'contributor', mine: 'mine', server: 'third' },
       ]);
       expect(await model.resolveLabelConflict({ 'test-label.contributor': 'mine' })).toBe(false);
       expect(updateLabel).toHaveBeenCalledTimes(1);
@@ -896,10 +1034,10 @@ describe('useFlawLabels', () => {
       });
     });
 
-    it('does not retry deleting an already deleted label', async () => {
+    it('does not retry deleting a label after a confirmed 404', async () => {
       const model = await pendingDelete(existing);
       latest([]);
-      vi.mocked(deleteLabel).mockRejectedValueOnce(stale);
+      vi.mocked(deleteLabel).mockRejectedValueOnce({ response: { status: 404 } });
       expect(await model.updateLabels()).toEqual({ hasErrors: false });
       expect(model.deletedLabels.value.size).toBe(0);
       expect(deleteLabel).toHaveBeenCalledTimes(1);
@@ -1021,6 +1159,7 @@ describe('useFlawLabels', () => {
       vi.mocked(updateLabel).mockRejectedValueOnce(stale)
         .mockImplementationOnce(() => new Promise((_, reject) => { rejectRetry = reject; }));
       latest([{ ...existing, state: StateEnum.Req }]);
+      latest([{ ...existing, state: StateEnum.Req }]);
       const saving = first.updateLabels();
       await vi.waitFor(() => expect(updateLabel).toHaveBeenCalledTimes(2));
       useFlaw().setFlaw({ ...useFlaw().flaw.value, uuid: 'another-flaw' });
@@ -1061,6 +1200,16 @@ describe('useFlawLabels', () => {
     const replacement = { ...saved, uuid: 'new-uuid' };
     const mixed = { ...original, state: StateEnum.Req };
     const other = { ...original, name: 'other', uuid: 'other-uuid' };
+
+    it('preserves a confirmed constructor label when a refresh fails', async () => {
+      const { useFlawLabels } = await useMocks();
+      const model = useFlawLabels([]);
+      const named = { ...saved, name: 'constructor' };
+      model.resolvedLabels.value.constructor = named;
+
+      expect(model.applyConfirmedLabels([])).toEqual([named]);
+      expect(model.labels.value.constructor).toEqual(named);
+    });
 
     it('keeps a new draft queued under a confirmed deletion’s name', async () => {
       const model = await pendingCreate(saved);
@@ -1109,11 +1258,11 @@ describe('useFlawLabels', () => {
         wrote: true,
         refreshed: [saved],
         expected: [saved] },
-      { name: 'mixed newer server edit',
+      { name: 'unfamiliar intermediate snapshot after confirmed write',
         accepted: saved,
         wrote: true,
         refreshed: [mixed],
-        expected: [mixed] },
+        expected: [saved] },
       { name: 'newer server value after accepting Server',
         accepted: original,
         refreshed: [saved],
