@@ -331,7 +331,147 @@ export function useFlawLabels(initialLabels?: MaybeRef<ZodFlawLabelType[]>) {
     return { hasErrors: hasErrors || labelConflicts.value.length > 0 };
   };
 
+  let resolvingConflict = false;
+  async function resolveLabelConflict(choices: Record<string, 'mine' | 'server'>) {
+    if (resolvingConflict) return false;
+    const pending = pendingConflict.value;
+    if (!Object.keys(pending).length || labelConflicts.value.some(item => !choices[`${item.name}.${item.field}`])) {
+      return false;
+    }
+    const flawUuid = flaw.value.uuid;
+    const pendingLabels = labels.value;
+    const pendingState = pendingConflict.value;
+    const newState = newLabels.value;
+    const updatedState = updatedLabels.value;
+    const deletedState = deletedLabels.value;
+    const sameEditor = () => flaw.value.uuid === flawUuid && labels.value === pendingLabels
+      && newLabels.value === newState && updatedLabels.value === updatedState
+      && deletedLabels.value === deletedState && pendingConflict.value === pendingState;
+    resolvingConflict = true;
+    try {
+      for (const operation of Object.values(pending)) {
+        const name = operation.name;
+        let accepted: undefined | ZodFlawLabelType;
+        let wroteLabel = false;
+        try {
+          const server = (await getFlaw(flawUuid, true)).labels?.find(label => label.name === name);
+          if (!sameEditor()) return false;
+          // A fresh comparison is required: another analyst may have changed the label while the dialog was open.
+          if (!jsonEquals(server ?? null, operation.server ?? null)) {
+            // Keep the pending edit and dialog; choices made against the old value are no longer valid.
+            pendingConflict.value[name] = { ...operation,
+              server,
+              lastSeenUuid: server?.uuid ?? operation.lastSeenUuid ?? operation.server?.uuid };
+            const replaced = operation.kind === 'update' && server?.uuid !== loadedLabels[name]?.uuid;
+            labelConflicts.value = replaced
+              ? [...labelConflicts.value.filter(item => item.name !== name),
+                  { name, field: 'update', mine: operation.mine, server }]
+              : labelConflicts.value.map((item) => {
+                if (item.name !== name) return item;
+                const wholeLabel = server?.type !== operation.mine.type
+                  || item.field === 'create' || item.field === 'delete' || item.field === 'update';
+                return { ...item, server: wholeLabel ? server : server?.[item.field as keyof ZodFlawLabelType] };
+              });
+            if (operation.kind === 'update' && server && server.uuid === loadedLabels[name]?.uuid) {
+              const { overlaps } = compareLabelFields(loadedLabels[name], operation.mine, server);
+              for (const field of overlaps) {
+                if (!labelConflicts.value.some(item => item.name === name && item.field === field)) {
+                  labelConflicts.value.push({ name, field, mine: operation.mine[field], server: server[field] });
+                }
+              }
+            }
+            return 'changed';
+          }
+          if (server && server.type !== operation.mine.type
+            && (operation.kind === 'create' || operation.kind === 'update')
+            && choices[`${name}.${operation.kind}`] === 'mine') {
+            // A same-name label of a different type cannot be replaced with PUT.
+            return 'type-mismatch';
+          }
+          const takeMine = labelConflicts.value.some(item => item.name === name
+            && choices[`${item.name}.${item.field}`] === 'mine');
+          if (operation.kind === 'create' && takeMine) {
+            if (server?.type === FlawLabelTypeEnum.CONTEXT_BASED) {
+              const payload = { ...server, state: operation.mine.state, contributor: operation.mine.contributor };
+              const result = await updateLabel(flawUuid, payload) as { data?: ZodFlawLabelType } | undefined;
+              wroteLabel = true;
+              accepted = result?.data ?? payload;
+            } else if (!server) {
+              const result = await createLabel(flawUuid, operation.mine) as { data?: ZodFlawLabelType } | undefined;
+              accepted = result?.data ?? (await getFlaw(flawUuid, true)).labels?.find(label => label.name === name);
+              if (!accepted?.uuid) return false;
+              wroteLabel = true;
+            }
+          }
+          if (operation.kind === 'delete' && takeMine && server) await deleteLabel(flawUuid, server);
+          if (operation.kind === 'update' && !server && takeMine
+            && operation.mine.type === FlawLabelTypeEnum.BU) return false;
+          if (operation.kind === 'update' && !server && takeMine) {
+            const result = await createLabel(flawUuid, { ...operation.mine, uuid: undefined }) as
+              { data?: ZodFlawLabelType } | undefined;
+            accepted = result?.data ?? (await getFlaw(flawUuid, true)).labels?.find(label => label.name === name);
+            if (!accepted?.uuid) return false;
+            wroteLabel = true;
+          }
+          if (operation.kind === 'update' && server && choices[`${name}.update`] !== 'server') {
+            const base = loadedLabels[name];
+            const { edits } = compareLabelFields(base, operation.mine, server);
+            const payload = choices[`${name}.update`] === 'mine'
+              ? { ...server,
+                  ...(operation.mine.type !== FlawLabelTypeEnum.BU && 'state' in operation.mine
+                    ? { state: operation.mine.state }
+                    : {}),
+                  contributor: operation.mine.contributor ?? '' }
+              : { ...server,
+                  ...Object.fromEntries(edits.filter(field => choices[`${name}.${field}`] !== 'server')
+                    .map(field => [field, operation.mine[field]])) };
+            const result = !jsonEquals(payload, server)
+              ? await updateLabel(flawUuid, payload) as { data?: ZodFlawLabelType } | undefined
+              : undefined;
+            wroteLabel = !jsonEquals(payload, server);
+            accepted = result?.data ?? payload;
+          }
+          if (!sameEditor()) return false;
+          const removedUuid = !server && (operation.kind === 'update'
+            ? loadedLabels[name]?.uuid
+            : operation.lastSeenUuid ?? operation.server?.uuid);
+          newLabels.value.delete(name);
+          updatedLabels.value.delete(name);
+          recheckLabels.delete(name);
+          deletedLabels.value.delete(name);
+          if ((operation.kind === 'delete' && (takeMine || !server))
+            || (operation.kind === 'update' && !server && !takeMine)
+            || (operation.kind === 'create' && !server && !takeMine)) {
+            delete labels.value[name];
+            delete loadedLabels[name];
+          } else {
+            const saved = accepted ?? server;
+            if (saved) {
+              labels.value[name] = saved;
+              loadedLabels[name] = deepCopyFromRaw(saved);
+            }
+          }
+          if (pendingConflict.value === pendingState) delete pendingConflict.value[name];
+          labelConflicts.value = labelConflicts.value.filter(item => item.name !== name);
+          resolvedLabels.value[name] = labels.value[name];
+          if (wroteLabel) {
+            resolvedWrites.value.add(name);
+            if (server) beforeWrites.value[name] = deepCopyFromRaw(server);
+          }
+          if (removedUuid) resolvedDeletedUuids.value.add(removedUuid);
+          if (operation.kind === 'delete' && takeMine && server?.uuid) resolvedDeletedUuids.value.add(server.uuid);
+        } catch {
+          return false;
+        }
+      }
+      return true;
+    } finally {
+      resolvingConflict = false;
+    }
+  }
+
   function cancelLabelConflict() {
+    if (resolvingConflict) return;
     recheckLabels.clear();
     pendingConflict.value = {};
     labelConflicts.value = [];
@@ -349,6 +489,7 @@ export function useFlawLabels(initialLabels?: MaybeRef<ZodFlawLabelType[]>) {
     mergeSavedLabels,
     clearResolvedLabels,
     syncResolvedLabels,
+    resolveLabelConflict,
     cancelLabelConflict,
     newLabels,
     updatedLabels,
