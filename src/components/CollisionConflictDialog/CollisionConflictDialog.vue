@@ -99,16 +99,27 @@ const ConflictValue = defineComponent({
         : part.text));
   },
 });
+
+function cancel() {
+  if (!props.saving) emit('cancel');
+}
 </script>
 
 <template>
   <Modal
     class="modal-dialog-scrollable collision-conflict-dialog"
     :show="show"
-    @close="emit('cancel')"
+    @close="cancel"
   >
-    <template #title>
-      Conflicting changes
+    <template #header>
+      <h1 id="modalTitle" class="modal-title fs-5">Conflicting changes</h1>
+      <button
+        type="button"
+        class="btn-close"
+        aria-label="Close"
+        :disabled="saving"
+        @click="cancel"
+      ></button>
     </template>
     <template #body>
       <p class="conflict-intro">
@@ -265,7 +276,12 @@ const ConflictValue = defineComponent({
       </div>
     </template>
     <template #footer>
-      <button type="button" class="btn btn-secondary" @click="emit('cancel')">
+      <button
+        type="button"
+        class="btn btn-secondary"
+        :disabled="saving"
+        @click="cancel"
+      >
         Cancel
       </button>
       <button

@@ -21,6 +21,12 @@ describe('flawLabelsTableEditingRow', () => {
     expect(wrapper.emitted()).toHaveProperty('cancel');
   });
 
+  it('shows context labels loaded after mounting', async () => {
+    const wrapper = mountWithConfig(FlawLabelTableEditingRow, { props: { contextLabels: [] } });
+    await wrapper.setProps({ contextLabels: ['late'] });
+    expect(wrapper.findAll('select')[2].text()).toContain('late');
+  });
+
   it('should emit save event if value changed', async () => {
     const wrapper = mountWithConfig(FlawLabelTableEditingRow, {
       props: {
