@@ -3,6 +3,7 @@ import { computed, getCurrentScope, ref, toValue, watch, type DeepReadonly, type
 import { useFlaw } from '@/composables/useFlaw';
 
 import { createLabel, deleteLabel, fetchLabels, updateLabel } from '@/services/LabelsService';
+import { getFlaw } from '@/services/FlawService';
 import { FlawLabelTypeEnum, type ZodFlawLabelType } from '@/types/zodFlaw';
 import { deepCopyFromRaw, jsonEquals } from '@/utils/helpers';
 
@@ -18,6 +19,19 @@ const resolvedLabels = ref<Record<string, undefined | ZodFlawLabelType>>({});
 const resolvedDeletedUuids = ref<Set<string>>(new Set());
 const resolvedWrites = ref<Set<string>>(new Set());
 const beforeWrites = ref<Record<string, ZodFlawLabelType>>({});
+
+const normalized = (value: unknown) => value === '' ? null : value ?? null;
+
+function compareLabelFields(base: undefined | ZodFlawLabelType, mine: ZodFlawLabelType, server: ZodFlawLabelType) {
+  const editable: (keyof ZodFlawLabelType)[] = mine.type === FlawLabelTypeEnum.BU
+    ? ['contributor']
+    : ['state', 'contributor'];
+  const edits = editable.filter(field => !jsonEquals(normalized(base?.[field]), normalized(mine[field])));
+  const overlaps = edits.filter(field => !jsonEquals(normalized(base?.[field]), normalized(server[field]))
+    && !jsonEquals(normalized(mine[field]), normalized(server[field])));
+  const identical = edits.every(field => jsonEquals(normalized(mine[field]), normalized(server[field])));
+  return { edits, overlaps, identical };
+}
 
 function clearResolvedLabels() {
   resolvedLabels.value = {};
@@ -210,6 +224,7 @@ export function useFlawLabels(initialLabels?: MaybeRef<ZodFlawLabelType[]>) {
       && newLabels.value === newState && updatedLabels.value === updatedState
       && deletedLabels.value === deletedState;
     const settled = await Promise.allSettled(operations.map(({ request }) => request));
+    let snapshot: ReturnType<typeof getFlaw> | undefined;
     for (const [index, result] of settled.entries()) {
       if (!sameEditor()) return { hasErrors: true };
       const operation = operations[index];
@@ -219,7 +234,98 @@ export function useFlawLabels(initialLabels?: MaybeRef<ZodFlawLabelType[]>) {
           : (result.value as { data?: ZodFlawLabelType })?.data);
         continue;
       }
-      hasErrors = true;
+      const response = (result.reason as { response?: { data?: { name?: string[] }; status?: number } })?.response;
+      const isDuplicate = operation.kind === 'create' && response?.status === 400
+        && response.data?.name?.some(message => /already exists/i.test(message));
+      if (response?.status !== 409 && response?.status !== 404 && !isDuplicate) {
+        hasErrors = true;
+        continue;
+      }
+      const kind = operation.kind;
+      if (kind === 'update' && response?.status === 409) recheckLabels.add(operation.name);
+      try {
+        snapshot ??= getFlaw(flawUuid, true);
+        const fresh = (await snapshot).labels ?? [];
+        if (!sameEditor()) return { hasErrors: true };
+        const server = fresh.find(label => label.name === operation.name);
+        const base = loadedLabels[operation.name];
+        const mine = labels.value[operation.name];
+        if (operation.kind === 'delete' && !server) {
+          operation.onSuccess();
+          continue;
+        }
+        if (mine.type !== FlawLabelTypeEnum.ALIAS && mine.type !== FlawLabelTypeEnum.CONTEXT_BASED
+          && !(kind === 'update' && mine.type === FlawLabelTypeEnum.BU
+          && server?.uuid === base?.uuid)) {
+          hasErrors = true;
+          continue;
+        }
+        const conflict = (field: string, local: unknown, remote: unknown, observed: undefined | ZodFlawLabelType) => {
+          labelConflicts.value.push({ name: operation.name, field, mine: local, server: remote });
+          pendingConflict.value[operation.name] = { kind,
+            mine: { ...mine },
+            name: operation.name,
+            server: observed && { ...observed } };
+        };
+        if (operation.kind === 'create') {
+          if (server) conflict('create', mine, server, server);
+          else hasErrors = true;
+          continue;
+        }
+        if (operation.kind === 'delete') {
+          conflict('delete', mine, server, server);
+          continue;
+        }
+        if (!server || !base || server.uuid !== base.uuid) {
+          recheckLabels.delete(operation.name);
+          if (!server && mine.type === FlawLabelTypeEnum.BU) {
+            hasErrors = true; // BU labels are derived from affects and cannot be recreated manually.
+          } else if (!server || (base && server.uuid !== base.uuid) || response?.status === 409) {
+            conflict('update', mine, server, server);
+          } else hasErrors = true;
+          continue;
+        }
+        const { edits, identical, overlaps } = compareLabelFields(base, mine, server);
+        if (overlaps.length) {
+          recheckLabels.delete(operation.name);
+          for (const field of overlaps) conflict(field, mine[field], server[field], server);
+          continue;
+        }
+        if (identical) {
+          recheckLabels.delete(operation.name);
+          labels.value[operation.name] = server;
+          operation.onSuccess(server);
+          continue;
+        }
+        const payload = { ...server, ...Object.fromEntries(edits.map(field => [field, mine[field]])) };
+        let saved: { data?: ZodFlawLabelType } | undefined;
+        try {
+          saved = await updateLabel(flawUuid, payload) as { data?: ZodFlawLabelType } | undefined;
+        } catch (error) {
+          if (!sameEditor()) return { hasErrors: true };
+          recheckLabels.add(operation.name);
+          const status = (error as { response?: { status?: number } })?.response?.status;
+          if (status === 409 || status === 404) {
+            const latest = (await getFlaw(flawUuid, true)).labels?.find(label => label.name === operation.name);
+            if (!sameEditor()) return { hasErrors: true };
+            if (!latest || latest.uuid !== base.uuid) {
+              conflict('update', mine, latest, latest);
+            } else {
+              const { overlaps } = compareLabelFields(base, mine, latest);
+              for (const field of overlaps) conflict(field, mine[field], latest[field], latest);
+            }
+          }
+          hasErrors = true;
+          continue;
+        }
+        if (!sameEditor()) return { hasErrors: true };
+        recheckLabels.delete(operation.name);
+        labels.value[operation.name] = saved?.data ?? payload;
+        operation.onSuccess(labels.value[operation.name]);
+        beforeWrites.value[operation.name] = deepCopyFromRaw(server);
+      } catch {
+        hasErrors = true;
+      }
     }
 
     return { hasErrors: hasErrors || labelConflicts.value.length > 0 };
