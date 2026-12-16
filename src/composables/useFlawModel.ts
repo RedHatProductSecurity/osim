@@ -89,6 +89,14 @@ export function useFlawModel() {
     syncSavedLabels,
   } = useFlaw();
   const isSaving = ref(false);
+  let activeSaves = 0;
+  function beginSave() {
+    activeSaves++;
+    isSaving.value = true;
+  }
+  function endSave() {
+    isSaving.value = --activeSaves > 0;
+  }
   const { addToast } = useToastStore();
   const { adopted, pendingFlawConflict, resolveFlawSave } = useCollisionConflict();
   const userStore = useUserStore();
@@ -187,9 +195,9 @@ export function useFlawModel() {
   } = useAffectsModel();
 
   const {
-    applyConfirmedLabels, areLabelsUpdated, cancelLabelConflict, clearResolvedLabels, labelConflicts,
-    mergeSavedLabels, resolvedLabels,
-    resolveLabelConflict, updateLabels,
+    applyConfirmedLabels, areLabelsUpdated, cancelLabelConflict, clearResolvedLabels, labelConflicts, labelLockEditor,
+    labelLockFlawUuid, labelLockOperation, mergeSavedLabels, resolvedLabels,
+    resolveLabelConflict, savingLabels, updateLabels,
   } = useFlawLabels();
 
   const router = useRouter();
@@ -212,11 +220,11 @@ export function useFlawModel() {
   }
 
   async function createFlaw() {
-    isSaving.value = true;
+    beginSave();
 
     const validatedFlaw = validate();
     if (!validatedFlaw.success) {
-      isSaving.value = false;
+      endSave();
       return;
     }
     // Remove any empty fields before request and add aegis metadata if there are AI changes
@@ -259,7 +267,7 @@ export function useFlawModel() {
     } catch (error) {
       console.error('useFlawModel::createFlaw() Error when saving flaw:', error);
     } finally {
-      isSaving.value = false;
+      endSave();
     }
   }
 
@@ -436,8 +444,13 @@ export function useFlawModel() {
     if (labelConflicts.value.length) {
       const flawUuid = flaw.value.uuid;
       const editorLabels = useFlawLabels().labels.value;
+      const lockOperation = Symbol('label confirmation');
       const sameEditor = () => flaw.value.uuid === flawUuid && useFlawLabels().labels.value === editorLabels;
-      isSaving.value = true;
+      beginSave();
+      savingLabels.value = true;
+      labelLockFlawUuid.value = flawUuid;
+      labelLockEditor.value = editorLabels;
+      labelLockOperation.value = lockOperation;
       try {
         const result = await resolveLabelConflict(choices);
         if (result === 'changed') {
@@ -471,8 +484,14 @@ export function useFlawModel() {
         }
         createCatchHandler('Could not refresh Flaw', false)(error);
       } finally {
-        if (!sameEditor()) clearResolvedLabels();
-        isSaving.value = false;
+        if (!sameEditor() && labelLockOperation.value === lockOperation) clearResolvedLabels();
+        if (labelLockOperation.value === lockOperation) {
+          savingLabels.value = false;
+          labelLockFlawUuid.value = undefined;
+          labelLockEditor.value = undefined;
+          labelLockOperation.value = undefined;
+        }
+        endSave();
       }
       return;
     }
@@ -490,7 +509,7 @@ export function useFlawModel() {
     );
     const retryFlawCvss = Boolean(cvssPending?.scores.some(score => !score.affectUuid));
 
-    isSaving.value = true;
+    beginSave();
     try {
       if (pending) {
         const saved = await putFlaw(
@@ -559,7 +578,7 @@ export function useFlawModel() {
     } catch {
       // The save already shows the error. Leave the dialog open when a conflict remains.
     } finally {
-      isSaving.value = false;
+      endSave();
     }
   }
 
@@ -567,12 +586,14 @@ export function useFlawModel() {
     const { execute } = useNetworkQueue();
     const queue: (() => Promise<any>)[] = [];
     const afterSuccessQueue: (() => void)[] = [];
+    const lockOperation = Symbol('label save');
+    let ownsLabelLock = false;
 
-    isSaving.value = true;
+    beginSave();
     const validatedFlaw = validate();
 
     if (!validatedFlaw.success) {
-      isSaving.value = false;
+      endSave();
       return;
     }
     const savingFlawUuid = flaw.value.uuid;
@@ -708,6 +729,13 @@ export function useFlawModel() {
         guardFlaw();
         if (!sameEditor()) return;
         const editorLabels = submittedEditor;
+        if (savingLabels.value && (labelLockFlawUuid.value === savingFlawUuid || !labelLockFlawUuid.value)
+          && (!labelLockEditor.value || labelLockEditor.value === editorLabels)) return;
+        savingLabels.value = true;
+        labelLockFlawUuid.value = savingFlawUuid;
+        labelLockOperation.value = lockOperation;
+        labelLockEditor.value = editorLabels;
+        ownsLabelLock = true;
         const { hasErrors } = await updateLabels();
         if (!sameEditor()) return;
         // Re-fetch the full flaw so backend side-effects (e.g. classification.state) are reflected.
@@ -751,19 +779,28 @@ export function useFlawModel() {
       console.error('useFlawModel::updateFlaw() Error updating flaw:', error);
       return;
     } finally {
-      afterSaveSuccess(afterSuccessQueue);
+      try {
+        afterSaveSuccess(afterSuccessQueue);
+      } finally {
+        if (ownsLabelLock && labelLockOperation.value === lockOperation) {
+          savingLabels.value = false;
+          labelLockFlawUuid.value = undefined;
+          labelLockOperation.value = undefined;
+          labelLockEditor.value = undefined;
+        }
+      }
     }
   }
 
   async function afterSaveSuccess(queue?: (() => void)[]) {
     if (!queue) {
-      isSaving.value = false;
+      if (!activeSaves) isSaving.value = false;
       return;
     }
     try {
       for (const fn of queue) fn();
     } finally {
-      isSaving.value = false;
+      endSave();
     }
   }
 

@@ -460,6 +460,22 @@ describe('useFlawLabels', () => {
       expect(model.updatedLabels.value.size).toBe(0);
     });
 
+    it('keeps another flaw’s edits when navigation occurs during an automatic retry', async () => {
+      const { useFlaw, useFlawLabels } = await useMocks();
+      const model = useFlawLabels([existing]);
+      model.labels.value[existing.name] = { ...existing, contributor: 'mine' };
+      model.updatedLabels.value.add(existing.name);
+      latest([{ ...existing, state: StateEnum.Req }]);
+      vi.mocked(updateLabel).mockRejectedValueOnce(stale).mockImplementationOnce(async () => {
+        useFlaw().setFlaw({ ...useFlaw().flaw.value, uuid: 'another-flaw' });
+        const other = useFlawLabels([existing]);
+        other.updatedLabels.value.add(existing.name);
+      });
+
+      expect(await model.updateLabels()).toEqual({ hasErrors: true });
+      expect(model.updatedLabels.value.has(existing.name)).toBe(true);
+    });
+
     it('keeps a successfully created label editable when another label conflicts', async () => {
       const model = await pendingEdit(existing, { contributor: 'mine' });
       const created = { ...baseLabel, name: 'new' };
@@ -961,6 +977,33 @@ describe('useFlawLabels', () => {
       expect(model.deletedLabels.value.size).toBe(0);
     });
 
+    it('does not clear another flaw’s conflicts if replacement fails after navigation', async () => {
+      const { useFlaw, useFlawLabels } = await useMocks();
+      const model = useFlawLabels([]);
+      const mine = { ...baseLabel, name: 'new' };
+      const server = { ...mine, uuid: 'server-label' };
+      model.labels.value.new = mine;
+      model.newLabels.value.add('new');
+      latest([server]);
+      vi.mocked(createLabel).mockRejectedValueOnce(duplicate);
+      await model.updateLabels();
+      latest([server]);
+      vi.mocked(updateLabel).mockImplementationOnce(async () => {
+        useFlaw().setFlaw({ ...useFlaw().flaw.value, uuid: 'another-flaw' });
+        const other = useFlawLabels([]);
+        other.labels.value.new = mine;
+        other.newLabels.value.add('new');
+        latest([server]);
+        vi.mocked(createLabel).mockRejectedValueOnce(duplicate);
+        await other.updateLabels();
+        throw new Error('first flaw creation failed');
+      });
+
+      expect(await model.resolveLabelConflict({ 'new.create': 'mine' })).toBe(false);
+      expect(model.labelConflicts.value).toEqual([{ name: 'new', field: 'create', mine, server }]);
+      expect(model.newLabels.value.has('new')).toBe(true);
+    });
+
     it('keeps edits if the refresh fails', async () => {
       const model = await pendingEdit(existing, { contributor: 'mine' });
       vi.mocked(updateLabel).mockRejectedValueOnce(stale);
@@ -969,6 +1012,41 @@ describe('useFlawLabels', () => {
       expect(model.updatedLabels.value.has(existing.name)).toBe(true);
     });
 
+    it('does not mark a new editor for recheck when the old retry fails after navigation', async () => {
+      const { useFlaw, useFlawLabels } = await useMocks();
+      const first = useFlawLabels([existing]);
+      first.labels.value[existing.name] = { ...existing, contributor: 'mine' };
+      first.updatedLabels.value.add(existing.name);
+      let rejectRetry!: (error: unknown) => void;
+      vi.mocked(updateLabel).mockRejectedValueOnce(stale)
+        .mockImplementationOnce(() => new Promise((_, reject) => { rejectRetry = reject; }));
+      latest([{ ...existing, state: StateEnum.Req }]);
+      const saving = first.updateLabels();
+      await vi.waitFor(() => expect(updateLabel).toHaveBeenCalledTimes(2));
+      useFlaw().setFlaw({ ...useFlaw().flaw.value, uuid: 'another-flaw' });
+      const second = useFlawLabels([existing]);
+      second.labels.value[existing.name] = { ...existing, contributor: 'other' };
+      second.updatedLabels.value.add(existing.name);
+      rejectRetry(stale);
+      expect(await saving).toEqual({ hasErrors: true });
+      vi.mocked(updateLabel).mockResolvedValueOnce(undefined);
+      expect(await second.updateLabels()).toEqual({ hasErrors: false });
+      expect(updateLabel).toHaveBeenCalledTimes(3);
+    });
+
+    it('does not apply a stale response after navigating to another flaw', async () => {
+      const { useFlaw, useFlawLabels } = await useMocks();
+      const model = useFlawLabels([existing]);
+      model.labels.value[existing.name] = { ...existing, contributor: 'mine' };
+      model.updatedLabels.value.add(existing.name);
+      vi.mocked(updateLabel).mockRejectedValueOnce(stale);
+      vi.mocked(getFlaw).mockImplementationOnce(async () => {
+        useFlaw().setFlaw({ ...useFlaw().flaw.value, uuid: 'another-flaw' });
+        return { labels: [existing] } as Awaited<ReturnType<typeof getFlaw>>;
+      });
+      expect(await model.updateLabels()).toEqual({ hasErrors: true });
+      expect(updateLabel).toHaveBeenCalledTimes(1);
+    });
   });
 
   describe('saved label reconciliation', () => {

@@ -11,6 +11,10 @@ const labels = ref<Record<string, ZodFlawLabelType>>({});
 const newLabels = ref<Set<string>>(new Set<string>());
 const updatedLabels = ref<Set<string>>(new Set<string>());
 const deletedLabels = ref<Set<string>>(new Set<string>());
+const savingLabels = ref(false);
+const labelLockFlawUuid = ref<string>();
+const labelLockOperation = ref<symbol>();
+const labelLockEditor = ref<Record<string, ZodFlawLabelType>>();
 const recheckLabels = new Set<string>();
 export type LabelConflict = { field: string; mine: unknown; name: string; server: unknown };
 const labelConflicts = ref<LabelConflict[]>([]);
@@ -494,6 +498,10 @@ export function useFlawLabels(initialLabels?: MaybeRef<ZodFlawLabelType[]>) {
     newLabels,
     updatedLabels,
     deletedLabels,
+    savingLabels,
+    labelLockFlawUuid,
+    labelLockOperation,
+    labelLockEditor,
     areLabelsUpdated,
     loadContextLabels,
     isNewLabel,

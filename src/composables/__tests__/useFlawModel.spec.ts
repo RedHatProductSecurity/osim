@@ -862,7 +862,7 @@ describe('useFlawModel', () => {
       const original = existingLabel();
       const loaded = loadedWithLabels([original]);
       const model = mountFlawModel();
-      const { labels, newLabels, updatedLabels } = useFlawLabels(loaded.labels ?? []);
+      const { labels, newLabels, savingLabels, updatedLabels } = useFlawLabels(loaded.labels ?? []);
       labels.value.first = { ...original, state: 'REQ' };
       updatedLabels.value.add('first');
       labels.value.second = { name: 'second', type: FlawLabelTypeEnum.CONTEXT_BASED, state: 'NEW' };
@@ -884,6 +884,7 @@ describe('useFlawModel', () => {
       expect(labels.value.second).toBeDefined();
       expect(newLabels.value.has('second')).toBe(true);
       expect(updatedLabels.value.size).toBe(0);
+      expect(savingLabels.value).toBe(false);
     });
 
     it('does not apply a queued PUT response after navigating to another editor', async () => {
@@ -904,6 +905,38 @@ describe('useFlawModel', () => {
       expect(flaw.value.uuid).toBe(other.uuid);
       expect(flaw.value.title).toBe('other');
       expect(flaw.value.affects).toEqual(other.affects);
+    });
+
+    it('does not release a newer flaw save lock from an older save', async () => {
+      const { setFlaw } = useFlaw();
+      const loaded = loadedWithLabels();
+      const model = mountFlawModel();
+      const { labelLockFlawUuid, labels, newLabels, savingLabels } = useFlawLabels(loaded.labels ?? []);
+      labels.value.first = { name: 'first', type: FlawLabelTypeEnum.CONTEXT_BASED, state: 'NEW' };
+      newLabels.value.add('first');
+      let finishWrite!: (result: Awaited<ReturnType<typeof createLabel>>) => void;
+      vi.mocked(createLabel).mockImplementationOnce(() => new Promise((resolve) => { finishWrite = resolve; }));
+      const firstSave = model.updateFlaw();
+      await flushPromises();
+      expect(savingLabels.value).toBe(true);
+      const other = { ...loaded, uuid: 'different-flaw', labels: [] };
+      setFlaw(other);
+      useFlawLabels(other.labels);
+      labels.value.second = { name: 'second', type: FlawLabelTypeEnum.CONTEXT_BASED, state: 'NEW' };
+      newLabels.value.add('second');
+      let finishSecond!: (result: Awaited<ReturnType<typeof createLabel>>) => void;
+      vi.mocked(createLabel).mockImplementationOnce(() => new Promise((resolve) => { finishSecond = resolve; }));
+      const secondSave = model.updateFlaw();
+      await flushPromises();
+      // The old lock cannot be inherited by a new flaw after navigation.
+      expect(createLabel).toHaveBeenCalledTimes(2);
+      finishWrite({ data: { ...labels.value.first, uuid: 'first-uuid' }, response: {} as Response });
+      await firstSave;
+      expect(savingLabels.value).toBe(true);
+      expect(labelLockFlawUuid.value).toBe(other.uuid);
+      finishSecond({ data: { ...labels.value.second, uuid: 'second-uuid' }, response: {} as Response });
+      await secondSave;
+      expect(savingLabels.value).toBe(false);
     });
 
     it('keeps fresh untouched labels when a create fails alongside a confirmed write', async () => {
@@ -1256,6 +1289,26 @@ describe('useFlawModel', () => {
       expect(useFlaw().flaw.value.labels).toEqual([{ ...pending, uuid: 'fresh-uuid' }]);
     });
 
+    it('keeps the busy flag until both overlapping flaw saves finish', async () => {
+      const { flaw } = useFlaw();
+      const loaded = loadedWithLabels();
+      const model = mountFlawModel();
+      flaw.value.title = 'changed';
+      let finishFirst!: (saved: ZodFlawType) => void;
+      let finishSecond!: (saved: ZodFlawType) => void;
+      vi.mocked(putFlaw).mockImplementationOnce(() => new Promise((resolve) => { finishFirst = resolve; }))
+        .mockImplementationOnce(() => new Promise((resolve) => { finishSecond = resolve; }));
+      const first = model.updateFlaw();
+      const second = model.updateFlaw();
+      await vi.waitFor(() => expect(putFlaw).toHaveBeenCalledTimes(2));
+      finishFirst({ ...loaded, title: 'changed' });
+      await first;
+      expect(model.isSaving.value).toBe(true);
+      finishSecond({ ...loaded, title: 'changed' });
+      await second;
+      expect(model.isSaving.value).toBe(false);
+    });
+
     it('does not apply a confirmed label to another editor when the refresh fails after navigation', async () => {
       const { flaw, setFlaw } = useFlaw();
       const loaded = loadedWithLabels();
@@ -1275,6 +1328,29 @@ describe('useFlawModel', () => {
       }
       expect(flaw.value.uuid).toBe('another-flaw');
       expect(flaw.value.labels).toEqual([]);
+    });
+
+    it('does not skip another flaw’s label save while a confirmation refresh is pending', async () => {
+      const { setFlaw } = useFlaw();
+      const loaded = loadedWithLabels();
+      const model = mountFlawModel();
+      const { server } = await duplicateContextLabel(loaded, model);
+      let finishRefresh!: (value: ZodFlawType) => void;
+      vi.mocked(getFlaw).mockResolvedValueOnce({ ...loaded, labels: [server] })
+        .mockImplementationOnce(() => new Promise((resolve) => { finishRefresh = resolve; }));
+      const confirming = model.confirmCollisionDialog({ 'kscope-in.create': 'server' });
+      await vi.waitFor(() => expect(finishRefresh).toBeDefined());
+      const other = { ...loaded, uuid: 'another-flaw', labels: [] };
+      setFlaw(other);
+      const { labels, newLabels } = useFlawLabels([]);
+      const pending = contextLabel('new');
+      labels.value.new = pending;
+      newLabels.value.add('new');
+      vi.mocked(getFlaw).mockResolvedValueOnce({ ...other, labels: [{ ...pending, uuid: 'new-uuid' }] });
+      await model.updateFlaw();
+      finishRefresh({ ...loaded, labels: [server] });
+      await confirming;
+      expect(createLabel).toHaveBeenCalledWith(other.uuid, pending);
     });
 
     it('adopts server labels after a flaw-only save when no label edits are queued', async () => {
