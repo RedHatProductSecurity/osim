@@ -7,7 +7,7 @@ import NewCommentForm from '@/components/FlawComments/NewCommentForm.vue';
 
 import { type ZodFlawCommentType } from '@/types/zodFlaw';
 
-const props = defineProps<{
+defineProps<{
   internalComments: ZodFlawCommentType[];
   internalCommentsAvailable: boolean;
   isLoadingInternalComments: boolean;

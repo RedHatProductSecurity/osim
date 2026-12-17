@@ -49,7 +49,7 @@ export async function getFlaw(uuidOrCve: string, breakCache?: boolean): Promise<
     url: `/osidb/api/v2/flaws/${uuidOrCve}`,
     cache: breakCache ? 'no-cache' : 'default',
     params: {
-      exclude_fields: 'affects',
+      exclude_fields: 'affects,comments',
     },
   }).then(response => response.data);
 }
@@ -157,24 +157,6 @@ export async function postFlawCvssScores(
   } catch (error) {
     rejectCvssWrite('CVSS scores Update Error', options, error);
   }
-}
-
-export async function postFlawComment(
-  flawId: string, comment: string, creator: string, isPrivate: boolean, embargoed: boolean,
-) {
-  const type = isPrivate ? 'Private' : 'Public';
-  return osidbFetch({
-    method: 'post',
-    url: `/osidb/api/v1/flaws/${flawId}/comments`,
-    data: {
-      text: comment,
-      creator: creator,
-      is_private: isPrivate,
-      embargoed,
-    },
-  }).then(createSuccessHandler({ title: 'Success!', body: `${type} comment saved.` }))
-    .then(response => response.data)
-    .catch(createCatchHandler(`Error saving ${type} comment`));
 }
 
 // TODO paginate search results page

@@ -4,7 +4,6 @@ import { flushPromises } from '@vue/test-utils';
 import CommentList from '@/components/FlawComments/CommentList.vue';
 
 import { mountWithConfig } from '@/__tests__/helpers';
-import { CommentType } from '@/constants';
 import { type ZodFlawCommentType } from '@/types/zodFlaw';
 
 vi.mock('@/services/JiraService', () => ({
@@ -12,14 +11,10 @@ vi.mock('@/services/JiraService', () => ({
   jiraUserUrl: vi.fn(),
 }));
 
-const createTestComment = (text: string, type: CommentType = CommentType.Public): ZodFlawCommentType => ({
-  uuid: 'test-uuid',
-  external_system_id: 'test-id',
-  alerts: [],
+const createTestComment = (text: string): ZodFlawCommentType => ({
   creator: 'testuser',
   text,
   created_dt: '2023-09-20T14:50:50Z',
-  type,
 });
 
 describe('commentList', () => {

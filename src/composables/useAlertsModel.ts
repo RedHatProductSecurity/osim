@@ -46,12 +46,6 @@ export function useAlertsModel(flaw: Ref<ZodFlawType>) {
     );
   });
 
-  const flawCommentsAlerts = computed(() => {
-    return groupAlertsByType(
-      joinAlerts(flaw.value.comments),
-    );
-  });
-
   const flawReferenceAlerts = computed(() => {
     return groupAlertsByType(
       joinAlerts(flaw.value.references),
@@ -89,7 +83,6 @@ export function useAlertsModel(flaw: Ref<ZodFlawType>) {
     return [
       flawAlerts.value,
       flawAcknowledgmentsAlerts.value,
-      flawCommentsAlerts.value,
       flawReferenceAlerts.value,
       affectsAlerts.value,
       affectsCVSSAlerts.value,
@@ -110,7 +103,6 @@ export function useAlertsModel(flaw: Ref<ZodFlawType>) {
     flawAlerts,
     flawAcknowledgmentsAlerts,
     flawReferenceAlerts,
-    flawCommentsAlerts,
     affectsAlerts,
     affectsCVSSAlerts,
     trackersAlerts,

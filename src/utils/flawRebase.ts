@@ -149,7 +149,6 @@ function withLocalCollections(server: ZodFlawType, mine: ZodFlawType): ZodFlawTy
     ...server,
     acknowledgments: mine.acknowledgments,
     affects: mine.affects,
-    comments: mine.comments,
     cvss_scores: mine.cvss_scores,
     labels: mine.labels,
     references: mine.references,

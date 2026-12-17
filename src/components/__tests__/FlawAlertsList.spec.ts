@@ -60,7 +60,6 @@ describe('alertsList', () => {
 
   osimFullFlawTest('respective sections are visible based on alerts existence', async ({ flaw }) => {
     flaw.alerts.push(sampleAlert('ERROR', flaw.uuid, 'flaw'));
-    flaw.comments[0].alerts.push(sampleAlert('ERROR', flaw.comments[0].uuid, 'flawacomment'));
     subject = mount(FlawAlertsList, {
       props: {
         flaw: flaw,
@@ -76,11 +75,5 @@ describe('alertsList', () => {
     const affectsSection = compList.find(component => component.props().sectionName === 'Affects');
     expect(affectsSection?.exists()).toBe(true);
     expect(affectsSection?.isVisible()).toBe(false);
-
-    const flawCommentSection = compList.find(
-      component => component.props().sectionName === 'Flaw Comments',
-    );
-    expect(flawCommentSection?.exists()).toBe(true);
-    expect(flawCommentSection?.isVisible()).toBe(true);
   });
 });

@@ -69,13 +69,6 @@ export const allowedSources = [
   'UPSTREAM',
 ];
 
-export enum CommentType {
-  Public,
-  Private,
-  Internal,
-  System,
-}
-
 export const issuerLabels: Record<string, string> = {
   [IssuerEnum.Nist]: 'NVD',
   [IssuerEnum.Rh]: 'RH',

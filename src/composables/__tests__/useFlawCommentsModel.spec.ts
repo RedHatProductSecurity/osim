@@ -13,7 +13,6 @@ vi.mock('@/services/JiraService');
 describe('useFlawCommentsModel', () => {
   const flaw = ref<ZodFlawType>({
     ...blankFlaw(),
-    comments: [],
     task_key: 'TASK-123',
     uuid: 'uuid-123',
     embargoed: false,

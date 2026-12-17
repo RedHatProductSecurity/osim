@@ -74,7 +74,6 @@ function syncLinkedAffect(
 const CHILD_COLLECTIONS = new Set<keyof ZodFlawType>([
   'acknowledgments',
   'affects',
-  'comments',
   'cvss_scores',
   'labels',
   'references',
@@ -246,7 +245,6 @@ export function blankFlaw(): ZodFlawType {
     statement: '',
     mitigation: '',
     task_key: '',
-    comments: [],
     labels: [],
     references: [],
     acknowledgments: [],
