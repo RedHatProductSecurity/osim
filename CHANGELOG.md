@@ -5,6 +5,9 @@
 ### Removed
 * Deprecate the Bugzilla integration: remove the BZ API key, Bugzilla links from the flaw form, and the flaw Bugzilla link builder (`OSIDB-5989`)
 
+### Changed
+* Raise the incident state directly on the flaw form instead of the incident-requests endpoint (`OSIDB-5989`)
+
 ## [2026.12.1]
 
 ### Added

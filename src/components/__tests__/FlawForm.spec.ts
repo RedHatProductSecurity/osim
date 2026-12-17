@@ -556,7 +556,7 @@ describe('flawForm', () => {
     expect(incidentStateField?.props().optionsHidden).toEqual(['']);
   });
 
-  osimFullFlawTest('should disable incident state dropdown when no value is set', async ({ flaw }) => {
+  osimFullFlawTest('should enable incident state dropdown when no value is set', async ({ flaw }) => {
     flaw.major_incident_state = null;
     const subject = mountWithProps(flaw, { mode: 'edit' });
 
@@ -566,7 +566,7 @@ describe('flawForm', () => {
 
     expect(incidentStateField?.exists()).toBe(true);
     const selectElement = incidentStateField?.find('select');
-    expect(selectElement?.attributes('disabled')).toBeDefined();
+    expect(selectElement?.attributes('disabled')).toBeUndefined();
   });
 
   osimFullFlawTest('should trigger validation error for duplicate affects without purl', async ({ flaw }) => {

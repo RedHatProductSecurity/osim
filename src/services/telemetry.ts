@@ -25,7 +25,7 @@ function sanitizedUrl(raw: string): string {
   } else if (/^\/flaws\/(?:new|[^/]+)$/.test(path)
   || /^\/osidb\/api\/v[12]\/flaws(?:\/[^/]+)?$/.test(path)
   || (new RegExp('^/osidb/api/v[12]/flaws/[^/]+/' +
-  '(?:comments|acknowledgments|references|labels|cvss[_-]scores|package_versions|incident-requests)' +
+  '(?:comments|acknowledgments|references|labels|cvss[_-]scores|package_versions)' +
   '(?:/[^/]+)?$')).test(path)
   || /^\/osidb\/api\/v[12]\/(?:affects|trackers)(?:\/[^/]+(?:\/cvss-scores(?:\/[^/]+)?)?)?$/.test(path)) {
     url.pathname = path
@@ -33,7 +33,7 @@ function sanitizedUrl(raw: string): string {
       .replace(/(\/(?:affects|trackers)\/)[^/]+/gi, '$1:id')
       .replace(/(\/(?:acknowledgments|comments|cvss[_-]scores|labels|references|package_versions)\/)[^/]+/gi,
         '$1:id')
-      .replace(/(\/(?:incident-requests|milestones|additional-information-requests|srp-reports)\/)[^/]+/gi,
+      .replace(/(\/(?:milestones|additional-information-requests|srp-reports)\/)[^/]+/gi,
         '$1:id');
   } else url.pathname = '/other';
   return url.href;
