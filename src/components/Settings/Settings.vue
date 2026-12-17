@@ -8,18 +8,15 @@ import LoadingSpinner from '@/widgets/LoadingSpinner/LoadingSpinner.vue';
 const settingsStore = useSettingsStore();
 const userStore = useUserStore();
 
-const showBugzillaKey = ref(false);
 const showJiraKey = ref(false);
 
 // Create reactive form data for API keys only
 const formData = reactive({
-  bugzillaApiKey: settingsStore.apiKeys.bugzillaApiKey,
   jiraApiKey: settingsStore.apiKeys.jiraApiKey,
 });
 
 // Watch for changes in API keys from store and update form
 watch(() => settingsStore.apiKeys, (newApiKeys) => {
-  formData.bugzillaApiKey = newApiKeys.bugzillaApiKey;
   formData.jiraApiKey = newApiKeys.jiraApiKey;
 }, { immediate: true });
 
@@ -29,7 +26,6 @@ const onSubmit = async () => {
   try {
     await settingsStore.updateApiKeys({
       jiraApiKey: formData.jiraApiKey,
-      bugzillaApiKey: formData.bugzillaApiKey,
     });
   } catch (error) {
     console.error('Error saving settings:', error);
@@ -37,7 +33,6 @@ const onSubmit = async () => {
 };
 
 const isValid = computed(() => ({
-  bugzillaApiKey: Boolean(formData.bugzillaApiKey),
   jiraApiKey: Boolean(formData.jiraApiKey),
 }));
 </script>
@@ -56,58 +51,6 @@ const isValid = computed(() => ({
       @submit.prevent="onSubmit()"
     >
 
-      <!-- <LabelInput
-        v-model="bugzillaApiKey"
-        label="Bugzilla API Key"
-        :error="errors.bugzillaApiKey"
-      /> -->
-
-      <div class="form-control mb-3">
-        <label class="d-block">
-          <span class="form-label">Bugzilla API Key</span>
-          <div class="input-group">
-            <input
-              v-model="formData.bugzillaApiKey"
-              class="form-control"
-              :type="showBugzillaKey ? 'text' : 'password'"
-              :class="{'is-invalid': !isValid.bugzillaApiKey,'is-valid': isValid.bugzillaApiKey}"
-              :disabled="apiKeysSyncing"
-              placeholder="[none saved]"
-            />
-            <button
-              type="button"
-              class="btn btn-dark eye-toggle-btn"
-              :disabled="apiKeysSyncing"
-              @click="showBugzillaKey = !showBugzillaKey"
-            >
-              <i :class="showBugzillaKey ? 'bi bi-eye-slash' : 'bi bi-eye'"></i>
-            </button>
-          </div>
-          <span
-            v-if="!isValid.bugzillaApiKey"
-            class="invalid-feedback d-block"
-          >
-            Please provide a Bugzilla key.
-          </span>
-        </label>
-        <div class="form-text">
-          <p>Required for actions which interface with Bugzilla.</p>
-          <details>
-            <summary>Steps to create an API key:</summary>
-            <ul>
-              <li>Visit your Bugzilla user preferences page</li>
-              <li>Click the API Keys tab</li>
-              <li>Check the "Generate a new API key" box</li>
-              <li>Click the "Submit Changes" button</li>
-              <li>
-                Copy the API key from the banner at the top of the page.
-                Optionally, save it to your password manager.
-                The API key will not be shown again after you navigate away from the page.
-              </li>
-            </ul>
-          </details>
-        </div>
-      </div>
       <div class="form-control mb-3">
         <label class="d-block">
           <span class="form-label">JIRA API Token</span>

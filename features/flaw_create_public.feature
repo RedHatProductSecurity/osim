@@ -2,7 +2,7 @@ Feature: Flaw creation testing, public
 
     Background: Before run scenarios
       Given I am an analyst AND I am logged into OSIM
-      * I set the bugzilla api key and jira api key
+      * I set the jira api key
 
     Scenario: Create a flaw with valid data
       When I open the flaw create page

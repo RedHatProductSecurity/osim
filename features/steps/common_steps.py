@@ -16,7 +16,7 @@ def step_impl(context):
     context.browser = login_with_valid_account()
 
 
-@given('I set the bugzilla api key and jira api key')
+@given('I set the jira api key')
 def step_impl(context):
     set_api_keys(context.browser)
 

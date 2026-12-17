@@ -8,7 +8,6 @@ import { omit } from 'ramda';
 import {
   aegisSuggestionRequestBody,
   serializeAegisContext,
-  serializePublicComments,
 } from '@/composables/aegis/useAegisSuggestionContext';
 import { useAegisSteeringNotes } from '@/composables/aegis/useAegisSteeringNotes';
 import { useAegisSuggestTitle } from '@/composables/aegis/useAegisSuggestTitle';
@@ -73,7 +72,6 @@ describe('useAegisSuggestionContext', () => {
     expect(ctx.cveDescription!.value).toBe('I am a spooky CVE');
     expect(ctx.statement!.value).toBe('Statement for None');
     expect(ctx.components!.value).toEqual(['kernel']);
-    expect(ctx.comments!.value).toBe('');
     expect(ctx.references!.value).toEqual(flaw.value.references);
     expect(ctx.embargoed!.value).toBe(false);
     expect(ctx.impact!.value).toBe('MODERATE');
@@ -99,7 +97,6 @@ describe('useAegisSuggestionContext', () => {
       components: ['kernel'],
       affects: flaw.value.affects.map(affect => omit(['tracker'], affect)),
       cvss_scores: flaw.value.cvss_scores,
-      comments: serializePublicComments(flaw.value.comments),
       references: flaw.value.references,
       embargoed: flaw.value.embargoed,
       impact: 'MODERATE',

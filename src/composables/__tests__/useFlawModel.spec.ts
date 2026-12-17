@@ -67,7 +67,6 @@ vi.mock('@/services/AegisAIService', () => ({
 
 vi.mock('@/services/FlawService', () => ({
   getFlaw: vi.fn().mockResolvedValue({}),
-  getFlawBugzillaLink: vi.fn().mockResolvedValue({}),
   getFlawOsimLink: vi.fn().mockResolvedValue({}),
   postFlaw: vi.fn().mockResolvedValue({}),
   postFlawCvssScores: vi.fn().mockResolvedValue({}),

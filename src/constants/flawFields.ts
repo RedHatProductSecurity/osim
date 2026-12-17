@@ -16,7 +16,6 @@ const fieldsMapping: Record<string, string | string[]> = {
     'affects__tracker__external_system_id',
   ],
   references: [],
-  comments: [],
 };
 
 const includedFields = [
@@ -32,7 +31,6 @@ const includedFields = [
   'cwe_id',
   'source',
   'affects',
-  'comments',
   'cvss_scores',
   'references',
   'acknowledgments',

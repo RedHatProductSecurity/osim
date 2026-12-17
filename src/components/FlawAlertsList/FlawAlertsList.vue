@@ -27,7 +27,6 @@ const {
   alertsCount,
   flawAcknowledgmentsAlerts,
   flawAlerts,
-  flawCommentsAlerts,
   flawReferenceAlerts,
   trackersAlerts,
 } = useAlertsModel(flaw);
@@ -70,11 +69,6 @@ const alertsExpanded = ref(false);
     <FlawAlertsSection
       :alertSet="flawReferenceAlerts"
       :sectionName="'Flaw References'"
-      @expandFocusedComponent="emitExpandFocusedComponent"
-    />
-    <FlawAlertsSection
-      :alertSet="flawCommentsAlerts"
-      :sectionName="'Flaw Comments'"
       @expandFocusedComponent="emitExpandFocusedComponent"
     />
     <FlawAlertsSection

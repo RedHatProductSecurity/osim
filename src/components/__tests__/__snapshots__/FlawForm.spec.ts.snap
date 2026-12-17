@@ -64,7 +64,6 @@ exports[`flawForm > mounts and renders 1`] = `
     <!--v-if-->
     <!--v-if-->
     <!--v-if-->
-    <!--v-if-->
   </div>
   </div>
   </div>
@@ -72,7 +71,7 @@ exports[`flawForm > mounts and renders 1`] = `
     <!--v-if-->
     <div data-v-76e7a15d="">
       <div data-v-76e7a15d="" class="d-flex justify-content-end align-items-center gap-2 mb-1">
-        <!--v-if--><a data-v-76e7a15d="" href="/show_bug.cgi?id=1984541" target="_blank" rel="noopener noreferrer"> Open in Bugzilla <i data-v-76e7a15d="" class="bi-box-arrow-up-right ms-2"></i></a>
+        <!--v-if-->
       </div>
       <!--v-if-->
     </div>
@@ -340,34 +339,25 @@ exports[`flawForm > mounts and renders 1`] = `
             </div>
           </div>
         </div>
-      </div>
-      <div data-v-76e7a15d="" class="osim-incident-state-container mb-2"><label data-v-001a00e0="" data-v-76e7a15d="" class="osim-input mb-2 ps-3">
-          <div data-v-001a00e0="" class="row"><span data-v-001a00e0="" class="form-label col-3">Incident State</span>
-            <div data-v-001a00e0="" class="col-9"><select data-v-001a00e0="" class="form-select" value="MAJOR_INCIDENT_APPROVED">
-                <!--v-if-->
-                <option data-v-001a00e0="" hidden="" value=""></option>
-                <option data-v-001a00e0="" value="MAJOR_INCIDENT_REQUESTED">Major Incident Requested</option>
-                <option data-v-001a00e0="" selected="" value="MAJOR_INCIDENT_APPROVED">Major Incident Approved</option>
-                <option data-v-001a00e0="" value="MAJOR_INCIDENT_REJECTED">Major Incident Rejected</option>
-                <option data-v-001a00e0="" value="EXPLOITS_KEV_REQUESTED">Exploits (KEV) Requested</option>
-                <option data-v-001a00e0="" value="EXPLOITS_KEV_APPROVED">Exploits (KEV) Approved</option>
-                <option data-v-001a00e0="" value="EXPLOITS_KEV_REJECTED">Exploits (KEV) Rejected</option>
-                <option data-v-001a00e0="" value="MINOR_INCIDENT_REQUESTED">Minor Incident Requested</option>
-                <option data-v-001a00e0="" value="MINOR_INCIDENT_APPROVED">Minor Incident Approved</option>
-                <option data-v-001a00e0="" value="MINOR_INCIDENT_REJECTED">Minor Incident Rejected</option>
-              </select>
+      </div><label data-v-001a00e0="" data-v-76e7a15d="" class="osim-input mb-2 ps-3">
+        <div data-v-001a00e0="" class="row"><span data-v-001a00e0="" class="form-label col-3">Incident State</span>
+          <div data-v-001a00e0="" class="col-9"><select data-v-001a00e0="" class="form-select" value="MAJOR_INCIDENT_APPROVED">
               <!--v-if-->
-            </div>
+              <option data-v-001a00e0="" hidden="" value=""></option>
+              <option data-v-001a00e0="" value="MAJOR_INCIDENT_REQUESTED">Major Incident Requested</option>
+              <option data-v-001a00e0="" selected="" value="MAJOR_INCIDENT_APPROVED">Major Incident Approved</option>
+              <option data-v-001a00e0="" value="MAJOR_INCIDENT_REJECTED">Major Incident Rejected</option>
+              <option data-v-001a00e0="" value="EXPLOITS_KEV_REQUESTED">Exploits (KEV) Requested</option>
+              <option data-v-001a00e0="" value="EXPLOITS_KEV_APPROVED">Exploits (KEV) Approved</option>
+              <option data-v-001a00e0="" value="EXPLOITS_KEV_REJECTED">Exploits (KEV) Rejected</option>
+              <option data-v-001a00e0="" value="MINOR_INCIDENT_REQUESTED">Minor Incident Requested</option>
+              <option data-v-001a00e0="" value="MINOR_INCIDENT_APPROVED">Minor Incident Approved</option>
+              <option data-v-001a00e0="" value="MINOR_INCIDENT_REJECTED">Minor Incident Rejected</option>
+            </select>
+            <!--v-if-->
           </div>
-        </label>
-        <!--v-if-->
-        <transition-stub data-v-296c460d="" name="modal" appear="false" persisted="false" css="true">
-          <!--v-if-->
-        </transition-stub>
-        <transition-stub data-v-296c460d="" name="modal-bg" appear="false" persisted="false" css="true">
-          <!--v-if-->
-        </transition-stub>
-      </div><label data-v-76509415="" data-v-76e7a15d="" class="osim-input ps-3 mb-2 input-group">
+        </div>
+      </label><label data-v-76509415="" data-v-76e7a15d="" class="osim-input ps-3 mb-2 input-group">
         <div data-v-76509415="" class="row"><span data-v-76509415="" class="form-label col-3">Reported Date</span><!-- for invalid-tooltip positioning -->
           <div data-v-76509415="" class="position-relative col-9 osim-editable-field osim-date">
             <div class="osim-editable-date" tabindex="0"><span class="osim-editable-date-value form-control text-start form-control">2012-01-10</span><button type="button" class="osim-editable-date-pen input-group-text" tabindex="-1"><i class="bi bi-pencil"></i></button></div>
@@ -610,32 +600,13 @@ exports[`flawForm > mounts and renders 1`] = `
     <section data-v-0b679fcf="" data-v-76e7a15d="" class="osim-comments">
       <h4 data-v-0b679fcf="">Comments</h4>
       <div data-v-0b679fcf="" class="d-flex mb-4 sticky-top p-3 ps-0 border-bottom align-items-center" style="background-color: white;">
-        <div class="d-flex gap-2"><button type="button" class="btn btn-secondary"> Add Public Comment </button><button type="button" class="btn btn-secondary"> Add Private Comment </button><button type="button" class="btn btn-secondary" disabled=""> Add Internal Comment </button><a href="/show_bug.cgi?id=1984541" target="_blank" class="btn tab-btn border border-secondary"> View in Bugzilla </a>
+        <div class="d-flex gap-2"><button type="button" class="btn btn-secondary" disabled=""> Add Internal Comment </button>
           <!--v-if-->
         </div>
-        <div class="form-check form-switch ms-auto" style="font-size: 18px;"><input id="singleViewSwitch" class="form-check-input" type="checkbox"><label class="form-check-label" for="singleViewSwitch" style="user-select: none;">Unified view</label></div>
       </div>
+      <div data-v-0b679fcf="" class="alert alert-danger"> Internal comments not available </div>
       <!--v-if-->
-      <!--v-if-->
-      <div data-v-8b945130="" data-v-0b679fcf="">
-        <ul data-v-8b945130="" class="nav nav-tabs">
-          <li data-v-8b945130="" title="Bugzilla Public - These comments are visible to everyone." class="nav-item"><button data-v-8b945130="" type="button" class="nav-link active">Public Comments</button></li>
-          <li data-v-8b945130="" title="Bugzilla Private - These comments are visible to Red Hat associates." class="nav-item"><button data-v-8b945130="" type="button" class="nav-link">Private Comments</button></li>
-          <li data-v-8b945130="" title="Internal comments not available" class="nav-item"><button data-v-8b945130="" type="button" class="nav-link" disabled="">Internal Comments</button></li>
-          <li data-v-8b945130="" title="Bugzilla System - These are auto-generated private comments." class="nav-item"><button data-v-8b945130="" type="button" class="nav-link">System Comments</button></li>
-        </ul>
-        <div data-v-0b679fcf="" class="tab-content">
-          <div data-v-0b679fcf="" class="info-message ms-3 mb-4">
-            <!--v-if-->
-          </div>
-          <ul data-v-0b679fcf="" class="comments list-unstyled">
-            <li class="p-4 mt-3 rounded-2 bg-light-green">
-              <div class="d-flex border-bottom pb-3 align-items-center"><i class="bi bi-caret-right-fill me-2"></i><span>example@example.com</span> - 2021-09-13 09:09 AM UTC <span class="badge rounded-pill float-end ms-auto bg-success" style="font-size: 14px; cursor: help; user-select: none;" title="">Public</span></div>
-              <div data-v-e8e3ee68="" class="spinner-border mt-2" role="status"><span data-v-e8e3ee68="" class="visually-hidden">Loading...</span></div>
-            </li>
-          </ul>
-        </div>
-      </div>
+      <div data-v-0b679fcf="" style="min-height: 250px;"><span data-v-0b679fcf="" class="p-3">No internal comments</span></div>
     </section>
   </div>
   <div data-v-76e7a15d="" class="row border-top">

@@ -33,9 +33,8 @@ vi.mock('@/composables/useFlawModel', () => ({
     flawAcknowledgments: ref([]),
     shouldCreateJiraTask: ref(false),
     areLabelsUpdated: ref(false),
-    bugzillaLink: 'https://bugzilla.example.com/show_bug.cgi?id=123',
     osimLink: 'https://osim.example.com/flaws/123',
-    commentsByType: {},
+    internalComments: ref([]),
     internalCommentsAvailable: ref(false),
     isLoadingInternalComments: ref(false),
   }),
@@ -335,11 +334,11 @@ it('places the gray Multi Suggest control before the stacked external links in o
   expect(linkGroup).toBe(header.element.lastElementChild);
   for (const link of links) expect(linkGroup?.contains(link.element)).toBe(true);
   expect(linkGroup?.contains(header.get('unprocessed-flaw-label-stub').element)).toBe(true);
-  expect(links.map(link => link.text())).toEqual(['Open in Bugzilla', 'Open in Jira']);
+  expect(links.map(link => link.text())).toEqual(['Open in Jira']);
   expect(links.map(link => link.attributes('href'))).toEqual([
-    'https://bugzilla.example.com/show_bug.cgi?id=123', 'https://jira.example.com/browse/OSIDB-123',
+    'https://jira.example.com/browse/OSIDB-123',
   ]);
-  expect(links[1].classes()).toContain('d-block');
+  expect(links[0].classes()).toContain('d-block');
   expect(wrapper.text()).not.toContain('Full Flaw Suggestions');
 });
 
@@ -387,9 +386,9 @@ it('hides the button when all AI suggestion flags are disabled and preserves ext
 
   expect(suggestionButton(wrapper)).toBeUndefined();
   const links = wrapper.findAll('.osim-flaw-header-link a');
-  expect(links.map(link => link.text())).toEqual(['Open in Bugzilla', 'Open in Jira']);
+  expect(links.map(link => link.text())).toEqual(['Open in Jira']);
   expect(links.map(link => link.attributes('href'))).toEqual([
-    'https://bugzilla.example.com/show_bug.cgi?id=123', 'https://jira.example.com/browse/OSIDB-123',
+    'https://jira.example.com/browse/OSIDB-123',
   ]);
 });
 

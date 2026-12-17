@@ -3,7 +3,7 @@ Feature: Flaw creation testing, embargo
 
     Background: Before run scenarios
       Given I am an analyst AND I am logged into OSIM
-      * I set the bugzilla api key and jira api key
+      * I set the jira api key
 
     Scenario: Create embargoed flaw
       When I open the flaw create page

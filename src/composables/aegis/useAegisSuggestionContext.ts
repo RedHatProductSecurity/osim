@@ -10,27 +10,14 @@ import type {
   ZodFlawCVSSType,
   ZodFlawReferenceType,
   ZodFlawType,
-  ZodFlawCommentType,
   DeepNullableRef,
   ImpactEnumWithBlankType,
-  NullableRef,
 } from '@/types';
-import { CommentType } from '@/constants';
 
 type AffectWithoutTracker = Omit<ZodAffectType, 'tracker'>;
 
-export function serializePublicComments(comments: ZodFlawCommentType[]) {
-  const maxComments = 15;
-  return comments
-    .filter(comment => comment.type === CommentType.Public)
-    .slice(0, maxComments)
-    .map(comment => comment.text)
-    .join('\n');
-}
-
 export type AegisSuggestionContextRefs = {
   affects?: DeepNullableRef<AffectWithoutTracker[]>;
-  comments?: NullableRef<string>;
   commentZero?: DeepNullableRef<string>;
   components?: DeepNullableRef<string[]>;
   cveDescription?: DeepNullableRef<string | undefined>;
@@ -53,7 +40,6 @@ export function aegisSuggestionRequestBody(flaw: Ref<ZodFlawType>): AegisSuggest
     statement: computed(() => flaw.value.statement),
     steeringNotes: computed(() => getSteeringNotes(flaw.value.aegis_meta)),
     components: computed(() => flaw.value.components),
-    comments: computed(() => serializePublicComments(flaw.value.comments)),
     references: computed(() => flaw.value.references),
     embargoed: computed(() => flaw.value.embargoed),
     impact: computed(() => flaw.value.impact),
@@ -71,7 +57,6 @@ export function serializeAegisContext(ctx: AegisSuggestionContextRefs) {
     statement: ctx.statement?.value ?? undefined,
     steering_notes: ctx.steeringNotes?.value ?? undefined,
     components: ctx.components?.value ?? undefined,
-    comments: ctx.comments?.value ?? undefined,
     references: ctx.references?.value ?? undefined,
     embargoed: ctx.embargoed?.value ?? undefined,
     impact: ctx.impact?.value ?? undefined,

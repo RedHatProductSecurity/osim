@@ -1,5 +1,14 @@
 # OSIM Changelog
 
+## [Unreleased]
+
+### Removed
+* Deprecate the Bugzilla integration: remove the BZ API key, Bugzilla links from the flaw form, and the flaw Bugzilla link builder (`OSIDB-5989`)
+* Remove the Bugzilla (OSIDB) comments: the comments section shows internal Jira comments only, CVE requests are recorded as internal Jira comments, and comments are dropped from the flaw schema, alerts, and AI context (`OSIDB-6002`)
+
+### Changed
+* Raise the incident state directly on the flaw form instead of the incident-requests endpoint (`OSIDB-6013`)
+
 ## [2026.12.1]
 
 ### Added

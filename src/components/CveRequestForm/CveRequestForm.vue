@@ -5,16 +5,15 @@ import Modal from '@/widgets/Modal/Modal.vue';
 import LabelInput from '@/widgets/LabelInput/LabelInput.vue';
 import LabelTextarea from '@/widgets/LabelTextarea/LabelTextarea.vue';
 import { useToastStore } from '@/stores/ToastStore';
-import { postFlawComment } from '@/services/FlawService';
+import { postJiraComment } from '@/services/JiraService';
 import { useUserStore } from '@/stores/UserStore';
 import { getDisplayedOsidbError } from '@/services/osidb-errors-helpers';
 
 const props = defineProps<{
-  bugzillaLink: string;
   description: string;
-  embargoed: boolean;
   osimLink: string;
   subject: string;
+  taskKey: null | string;
 }>();
 const emit = defineEmits<{
   'refresh:flaw': [];
@@ -52,33 +51,27 @@ const mailto = computed<string>(() => {
 const commentSaved = ref<boolean>(false);
 const savingComment = ref<boolean>(false);
 
-function addPublicCveRequestComment() {
+function addCveRequestComment() {
+  if (!props.taskKey) return;
   savingComment.value = true;
-  // extract uuid from osimLink
-  const flawUuidMatch = /\/flaws?\/([^#?]+)/.exec(props.osimLink);
-  if (flawUuidMatch != null) {
-    // new Promise((resolve, reject) => {
-    //   setTimeout(resolve, 5000);
-    // })
-    postFlawComment(flawUuidMatch[1], 'New CVE Requested', userStore.userName, true, props.embargoed)
-      .then(() => {
-        commentSaved.value = true;
-        savingComment.value = false;
-        addToast({
-          title: 'Request CVE',
-          body: 'CVE Request comment saved',
-        });
-      })
-      .catch((e) => {
-        commentSaved.value = false;
-        savingComment.value = false;
-        const displayedError = getDisplayedOsidbError(e);
-        addToast({
-          title: 'Request CVE',
-          body: 'Failed to save CVE Request comment:\n' + displayedError,
-        });
+  postJiraComment(props.taskKey, 'New CVE Requested')
+    .then(() => {
+      commentSaved.value = true;
+      savingComment.value = false;
+      addToast({
+        title: 'Request CVE',
+        body: 'CVE Request comment saved',
       });
-  }
+    })
+    .catch((e) => {
+      commentSaved.value = false;
+      savingComment.value = false;
+      const displayedError = getDisplayedOsidbError(e);
+      addToast({
+        title: 'Request CVE',
+        body: 'Failed to save CVE Request comment:\n' + displayedError,
+      });
+    });
 }
 
 function openModal() {
@@ -110,8 +103,7 @@ function closeModal() {
         <div class="osim-input mb-3 border-start ps-3">
           <span class="form-label">Appendix</span>
           <p ref="appendixEl" class="form-control">
-            OSIM: <a :href="osimLink">{{ osimLink }}</a><br />
-            Bugzilla: <a :href="bugzillaLink">{{ bugzillaLink }}</a>
+            OSIM: <a :href="osimLink">{{ osimLink }}</a>
           </p>
         </div>
 
@@ -137,8 +129,9 @@ function closeModal() {
             type="button"
             class="btn btn-primary"
             role="button"
-            :disabled="commentSaved || savingComment"
-            @click.prevent="addPublicCveRequestComment"
+            :disabled="commentSaved || savingComment || !taskKey"
+            :title="taskKey ? '' : 'A Jira task must be linked to record the request'"
+            @click.prevent="addCveRequestComment"
           >
             Add CVE Request Comment
             <span v-if="savingComment" class="spinner-border spinner-border-sm d-inline-block" role="status">
@@ -148,6 +141,9 @@ function closeModal() {
               <span class="visually-hidden">Saved</span>
             </i>
           </button>
+          <p v-if="!taskKey" class="text-muted mb-0 mt-2">
+            A Jira task must be linked to the flaw to record the request.
+          </p>
         </div>
       </template>
 

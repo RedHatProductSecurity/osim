@@ -8,11 +8,10 @@ describe('cveRequestForm', () => {
   it('renders a form', () => {
     const wrapper = mountWithConfig(CveRequestForm, {
       props: {
-        embargoed: false,
+        taskKey: 'sampleKey',
         subject: 'string',
         description: 'string',
         osimLink: 'string',
-        bugzillaLink: 'string',
       },
     });
     const s = wrapper.text();
@@ -21,11 +20,10 @@ describe('cveRequestForm', () => {
   it('renders a button', () => {
     const wrapper = mountWithConfig(CveRequestForm, {
       props: {
-        embargoed: false,
+        taskKey: 'sampleKey',
         subject: 'string',
         description: 'string',
         osimLink: 'string',
-        bugzillaLink: 'string',
       },
     });
     const button = wrapper.get('button');
@@ -34,11 +32,10 @@ describe('cveRequestForm', () => {
   it('does not render before clicking the button', () => {
     const wrapper = mountWithConfig(CveRequestForm, {
       props: {
-        embargoed: false,
+        taskKey: 'sampleKey',
         subject: 'string',
         description: 'string',
         osimLink: 'string',
-        bugzillaLink: 'string',
       },
     });
     // const button = wrapper.get('button');
@@ -47,11 +44,10 @@ describe('cveRequestForm', () => {
   it('renders a modal when clicking the button', async () => {
     const wrapper = mountWithConfig(CveRequestForm, {
       props: {
-        embargoed: false,
+        taskKey: 'sampleKey',
         subject: 'string',
         description: 'string',
         osimLink: 'string',
-        bugzillaLink: 'string',
       },
     });
     const button = wrapper.get('button');

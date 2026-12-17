@@ -4,7 +4,7 @@ Feature: Flaw detail testing on public flaw
 
     Background: Before run scenarios
       Given I am an analyst AND I am logged into OSIM
-      * I set the bugzilla api key and jira api key
+      * I set the jira api key
       * I go to a public flaw detail page
 
     Scenario: Add new comments to a flaw

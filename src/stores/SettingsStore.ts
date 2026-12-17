@@ -15,7 +15,6 @@ import { useToastStore } from './ToastStore';
 import { osimRuntime } from './osimRuntime';
 
 export const ApiKeysSchema = z.object({
-  bugzillaApiKey: z.string().optional().or(z.literal('')).default(''),
   jiraApiKey: z.string().optional().or(z.literal('')).default(''),
 });
 
@@ -30,7 +29,6 @@ export const PersistentSettingsSchema = z.object({
   isHidingLabels: z.boolean().optional().default(false),
   privacyNoticeShown: z.boolean().default(false),
   aiUsageNoticeShown: z.boolean().default(false),
-  unifiedCommentsView: z.boolean().default(false),
   affectsColumnWidths: z.array(z.number()).default([]),
   trackersColumnWidths: z.array(z.number()).default([]),
   toursNotificationShown: z.array(z.string()).default([]),
@@ -43,7 +41,6 @@ export type ApiKeysType = z.infer<typeof ApiKeysSchema>;
 export type PersistentSettingsType = z.infer<typeof PersistentSettingsSchema>;
 
 const defaultApiKeys: ApiKeysType = {
-  bugzillaApiKey: '',
   jiraApiKey: '',
 };
 
@@ -54,7 +51,6 @@ export const defaultPersistentSettings: PersistentSettingsType = {
   isHidingLabels: false,
   privacyNoticeShown: false,
   aiUsageNoticeShown: false,
-  unifiedCommentsView: false,
   affectsSizing: {},
   affectsVisibility: {},
   affectsColumnWidths: [],
@@ -88,7 +84,7 @@ export const useSettingsStore = defineStore('SettingsStore', () => {
   if (!persistentSettings.value.privacyNoticeShown) {
     addToast({
       title: 'Privacy Notice',
-      body: 'OSIM transmits input information externally to Bugzilla for the purpose of retrieving bug data.' +
+      body: 'OSIM transmits input information externally for the purpose of retrieving data.' +
       ' In some cases that information may be publicly visible.',
     });
     persistentSettings.value.privacyNoticeShown = true;
@@ -117,7 +113,6 @@ export const useSettingsStore = defineStore('SettingsStore', () => {
 
     if (osimRuntime.value.env !== 'dev' && (settings.jiraApiKey || settings.bugzillaApiKey)) {
       const keysToMigrate: IntegrationTokensPatchRequest = {
-        ...(settings.bugzillaApiKey && { bugzilla: settings.bugzillaApiKey }),
         ...(settings.jiraApiKey && { jira: settings.jiraApiKey }),
       };
 
@@ -134,6 +129,7 @@ export const useSettingsStore = defineStore('SettingsStore', () => {
         }))
         .finally(() => {
           delete (persistentSettings.value as any).jiraApiKey;
+          // Bugzilla is deprecated; drop any stale key left in the browser
           delete (persistentSettings.value as any).bugzillaApiKey;
         });
     }
@@ -145,7 +141,6 @@ export const useSettingsStore = defineStore('SettingsStore', () => {
 
       const retrievedKeys = await getApiKeysFromBackend();
       apiKeys.value = {
-        bugzillaApiKey: retrievedKeys.bugzilla || '',
         jiraApiKey: retrievedKeys.jira || '',
       };
     } catch (error) {
@@ -181,7 +176,7 @@ export const useSettingsStore = defineStore('SettingsStore', () => {
             isApiKeysInitialized.value = true;
             console.debug('✅ API keys initialized');
 
-            if ((!apiKeys.value.bugzillaApiKey || !apiKeys.value.jiraApiKey) && !osimRuntime.value.readOnly) {
+            if (!apiKeys.value.jiraApiKey && !osimRuntime.value.readOnly) {
               notifyApiKeyUnset();
             }
           } catch (error) {
@@ -213,7 +208,6 @@ export const useSettingsStore = defineStore('SettingsStore', () => {
       };
 
       const keysToSave: IntegrationTokensPatchRequest = {
-        ...(newApiKeys.bugzillaApiKey !== undefined && { bugzilla: newApiKeys.bugzillaApiKey }),
         ...(newApiKeys.jiraApiKey !== undefined && { jira: newApiKeys.jiraApiKey }),
       };
 

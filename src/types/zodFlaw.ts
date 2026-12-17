@@ -1,9 +1,8 @@
-import { nativeEnum, z } from 'zod';
+import { z } from 'zod';
 import { DateTime } from 'luxon';
 
 import { cveRegex } from '@/utils/helpers';
 import { loadCweData } from '@/services/CweService';
-import { CommentType } from '@/constants';
 import type { ValueOf } from '@/types';
 
 import {
@@ -130,19 +129,9 @@ export const FlawCVSSSchema = z.object({
 
 export type ZodFlawCommentType = z.infer<typeof ZodFlawCommentSchema>;
 export const ZodFlawCommentSchema = z.object({
-  uuid: z.string(),
-  external_system_id: z.string(),
   text: z.string().nullish(),
   creator: z.string().nullish(),
-  is_private: z
-    .string()
-    .transform(booleanString => booleanString === 'True')
-    .or(z.boolean())
-    .nullish(),
   created_dt: zodOsimDateTime().nullish(),
-  updated_dt: zodOsimDateTime().nullish(),
-  alerts: z.array(ZodAlertSchema).default([]),
-  type: nativeEnum(CommentType).optional(),
 });
 
 export type ZodFlawHistoryItemType = z.infer<typeof ZodHistoryItemSchema>;
@@ -221,7 +210,6 @@ const ZodFlawObjectSchema = z.object({
   major_incident_state: z.nativeEnum(MajorIncidentStateEnumWithBlank).nullable(),
   nist_cvss_validation: z.nativeEnum(NistCvssValidationEnumWithBlank).nullish(),
   affects: z.array(ZodAffectSchema), // read-only
-  comments: z.array(ZodFlawCommentSchema),
   cvss_scores: z.array(FlawCVSSSchema),
   srp_status: z.enum([
     'blocked',
@@ -342,7 +330,6 @@ function refineFlawForm(zodFlaw: FlawFormChecks, zodContext: z.RefinementCtx) {
 export const ZodFlawFormSchema = ZodFlawObjectSchema.omit({
   affects: true,
   alerts: true,
-  comments: true,
   cvss_scores: true,
   history: true,
   labels: true,
@@ -384,26 +371,3 @@ const duplicatedAffects = (affects: ZodAffectType[]) => {
   }
   return null;
 };
-
-// Incident Request Types
-export enum IncidentKindEnum {
-  EXPLOITS_KEV_REQUESTED = 'EXPLOITS_KEV_REQUESTED',
-  MAJOR_INCIDENT_REQUESTED = 'MAJOR_INCIDENT_REQUESTED',
-  MINOR_INCIDENT_REQUESTED = 'MINOR_INCIDENT_REQUESTED',
-}
-
-export const IncidentKindEnumLabels: Record<IncidentKindEnum, string> = {
-  [IncidentKindEnum.MAJOR_INCIDENT_REQUESTED]: 'Major',
-  [IncidentKindEnum.MINOR_INCIDENT_REQUESTED]: 'Minor',
-  [IncidentKindEnum.EXPLOITS_KEV_REQUESTED]: 'KEV',
-};
-
-export type IncidentRequestPost = {
-  comment: string;
-  kind: IncidentKindEnum;
-};
-
-export const ZodIncidentRequestSchema = z.object({
-  comment: z.string().min(1, 'Incident reason is required'),
-  kind: z.nativeEnum(IncidentKindEnum),
-});

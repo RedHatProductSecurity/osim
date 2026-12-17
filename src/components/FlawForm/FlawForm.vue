@@ -27,7 +27,6 @@ import AegisDescriptionActions from '@/components/Aegis/AegisDescriptionActions.
 import AegisStatementActions from '@/components/Aegis/AegisStatementActions.vue';
 import AegisComponentActions from '@/components/Aegis/AegisComponentActions.vue';
 import AegisMultiSuggest from '@/components/Aegis/AegisMultiSuggest.vue';
-import IncidentRequestButton from '@/components/IncidentRequestDialog/IncidentRequestButton.vue';
 import UnprocessedFlawLabel from '@/components/UnprocessedFlawLabel/UnprocessedFlawLabel.vue';
 import SRPSummary from '@/components/CRA/SRPSummary.vue';
 
@@ -78,14 +77,12 @@ const emit = defineEmits<{
 const {
   addBlankAcknowledgment,
   addBlankReference,
-  addFlawComment,
+  addInternalComment,
   areLabelsUpdated,
-  bugzillaLink,
   cancelAddAcknowledgment,
   cancelAddReference,
   cancelCollisionDialog,
   collisionConflicts,
-  commentsByType,
   confirmCollisionDialog,
   createFlaw,
   deleteAcknowledgment,
@@ -93,6 +90,7 @@ const {
   errors,
   flawAcknowledgments,
   flawReferences,
+  internalComments,
   internalCommentsAvailable,
   isLoadingInternalComments,
   isSaving,
@@ -159,11 +157,6 @@ watch(() => flaw.value, () => {
 const isEmbargoed = ref<boolean>(false);
 const showUnembargoingModal = ref(false);
 const unembargoing = computed(() => isEmbargoed.value && !flaw.value.embargoed);
-
-const isIncidentStateDisabled = computed(() =>
-  props.mode === 'edit'
-  && !flaw.value.major_incident_state,
-);
 
 const onSubmit = async () => {
   if (props.mode === 'edit') {
@@ -301,14 +294,6 @@ const isArrayFieldValueAIBot = (fieldName: string, currentValue: null | string[]
           <div>
             <div class="d-flex justify-content-end align-items-center gap-2 mb-1">
               <UnprocessedFlawLabel :flaw="flaw" variant="inline" />
-              <a
-                v-if="flaw.meta_attr?.bz_id"
-                :href="bugzillaLink"
-                target="_blank"
-                rel="noopener noreferrer"
-              >
-                Open in Bugzilla <i class="bi-box-arrow-up-right ms-2" />
-              </a>
             </div>
             <a
               v-if="flaw.task_key"
@@ -399,11 +384,11 @@ const isArrayFieldValueAIBot = (fieldName: string, currentValue: null | string[]
               class="col-auto align-self-end mb-2"
             >
               <CveRequestForm
-                :embargoed="flaw.embargoed"
-                :bugzilla-link="bugzillaLink"
+                :task-key="flaw.task_key || ''"
                 :osim-link="osimLink"
                 :subject="flaw.title"
                 :description="flaw.cve_description ?? ''"
+                @refresh:flaw="loadInternalComments"
               />
             </div>
           </div>
@@ -420,7 +405,6 @@ const isArrayFieldValueAIBot = (fieldName: string, currentValue: null | string[]
             :shouldDisplayEmailNistForm
             :cveId="flaw.cve_id"
             :summary="flaw.comment_zero"
-            :bugzilla="bugzillaLink"
             :cvss="rhCvssString"
             :allCvss="flaw.cvss_scores"
             :nistCvss="nvdCvssString"
@@ -448,22 +432,13 @@ const isArrayFieldValueAIBot = (fieldName: string, currentValue: null | string[]
             :shouldCreateJiraTask
             @create:jiraTask="toggleShouldCreateJiraTask()"
           />
-          <div class="osim-incident-state-container mb-2">
-            <LabelSelect
-              v-model="flaw.major_incident_state"
-              label="Incident State"
-              :options="MajorIncidentStateEnumWithBlank"
-              :error="errors.major_incident_state"
-              :optionsHidden="hiddenIncidentStates"
-              :disabled="isIncidentStateDisabled"
-            />
-            <IncidentRequestButton
-              :mode="mode"
-              :flawUuid="flaw.uuid"
-              :majorIncidentState="flaw.major_incident_state"
-              @requestSubmitted="emit('refresh:flaw')"
-            />
-          </div>
+          <LabelSelect
+            v-model="flaw.major_incident_state"
+            label="Incident State"
+            :options="MajorIncidentStateEnumWithBlank"
+            :error="errors.major_incident_state"
+            :optionsHidden="hiddenIncidentStates"
+          />
           <LabelEditable
             v-model="flaw.reported_dt"
             label="Reported Date"
@@ -662,13 +637,12 @@ const isArrayFieldValueAIBot = (fieldName: string, currentValue: null | string[]
       </div>
       <div v-if="mode === 'edit'" class="row border-top osim-flaw-form-section">
         <FlawComments
-          :commentsByType
+          :internalComments
           :internalCommentsAvailable
           :isLoadingInternalComments
           :taskKey="flaw.task_key || ''"
-          :bugzillaLink
           :isSaving
-          @comment:addFlawComment="addFlawComment"
+          @comment:addInternalComment="addInternalComment"
           @loadInternalComments="loadInternalComments"
         />
       </div>
@@ -869,25 +843,6 @@ form.osim-flaw-form :deep(*) {
 .throbber {
   position: absolute;
   left: 1rem;
-}
-
-.osim-incident-state-container {
-  position: relative;
-
-  :deep(.osim-incident-request-btn) {
-    position: absolute;
-    right: 0;
-    bottom: 0;
-    border-top-left-radius: 0;
-    border-bottom-left-radius: 0;
-    border-left: 0;
-    height: 38px;
-  }
-
-  :deep(.osim-input select) {
-    border-top-right-radius: 0;
-    border-bottom-right-radius: 0;
-  }
 }
 
 .bi-hand-thumbs-up,

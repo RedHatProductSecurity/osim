@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { nextTick, computed, ref } from 'vue';
+import { nextTick, ref } from 'vue';
 
 import { isDefined, watchDebounced } from '@vueuse/core';
 
@@ -10,13 +10,10 @@ import type { ZodJiraUserAssignableType } from '@/types/zodJira';
 import { searchJiraUsers } from '@/services/JiraService';
 import DropDown from '@/widgets/DropDown/DropDown.vue';
 import JiraUser from '@/widgets/JiraUser/JiraUser.vue';
-import { CommentType } from '@/constants';
 
 const props = defineProps<{
-  internalCommentsAvailable: boolean;
   isAddingNewComment: boolean;
   isSaving: boolean;
-  newCommentType: CommentType;
   taskKey: null | string | undefined;
 }>();
 
@@ -31,13 +28,10 @@ const suggestions = ref<ZodJiraUserAssignableType[]>([]);
 const isLoadingSuggestions = ref(false);
 const caretPos = ref(['0px', '0px']);
 
-const isInternalComment = computed(() => props.newCommentType === CommentType.Internal);
-
 watchDebounced(newComment, async () => {
   if (!isDefined(newComment)
     || newComment.value === ''
     || !refTextArea.value?.elTextArea?.value
-    || !isInternalComment.value
     || !props.taskKey) {
     return;
   }
@@ -127,51 +121,39 @@ const clearSuggestions = (event: FocusEvent | KeyboardEvent | MouseEvent) => {
     suggestions.value = [];
   }
 };
-
-function commentTypeString(type: CommentType | undefined): string {
-  return type !== undefined ? CommentType[type] : '';
-}
 </script>
 
 <template>
   <div
-    v-if="(isAddingNewComment && !isSaving)"
+    v-if="isAddingNewComment && !isSaving"
     class="position-relative mb-4 pb-2"
     tabindex="-1"
     @blur.capture="clearSuggestions"
   >
-    <div v-if="newCommentType === CommentType.Public" class="alert alert-warning">
-      Any information provided in this comment will be publicly visible on Bugzilla.
-    </div>
-    <template v-if="!isInternalComment">
-      <LabelTextarea v-model="newComment" :label="`New ${commentTypeString(newCommentType)} Comment`" />
-    </template>
-    <template v-if="isInternalComment && internalCommentsAvailable">
-      <LabelTextarea
-        ref="refTextArea"
-        v-model="newComment"
-        :label="`New ${commentTypeString(newCommentType)} Comment`"
-        :disabled="isLoadingSuggestions"
-        :loading="isLoadingSuggestions"
-        @keydown="clearSuggestions"
-        @click="clearSuggestions"
-      />
-      <DropDown
-        v-if="suggestions.length > 0"
-        :style="{ width: 'auto', left: caretPos[0], top: caretPos[1], right: 'auto' }"
+    <LabelTextarea
+      ref="refTextArea"
+      v-model="newComment"
+      label="New Internal Comment"
+      :disabled="isLoadingSuggestions"
+      :loading="isLoadingSuggestions"
+      @keydown="clearSuggestions"
+      @click="clearSuggestions"
+    />
+    <DropDown
+      v-if="suggestions.length > 0"
+      :style="{ width: 'auto', left: caretPos[0], top: caretPos[1], right: 'auto' }"
+    >
+      <div
+        v-for="user in suggestions"
+        :key="user.accountId ?? user.name ?? undefined"
+        class="item"
+        @click="handleSuggestionClick(user)"
       >
-        <div
-          v-for="user in suggestions"
-          :key="user.accountId ?? user.name ?? undefined"
-          class="item"
-          @click="handleSuggestionClick(user)"
-        >
-          <JiraUser v-bind="user" :query="getLastWord()?.slice(1)" />
-        </div>
-      </DropDown>
-    </template>
+        <JiraUser v-bind="user" :query="getLastWord()?.slice(1)" />
+      </div>
+    </DropDown>
     <button type="button" class="btn btn-primary col" @click="emit('saveComment', newComment); newComment = ''">
-      Save {{ commentTypeString(newCommentType) }} Comment
+      Save Internal Comment
     </button>
     <button type="button" class="btn ms-3 btn-secondary col" @click="emit('cancelComment')">
       Cancel

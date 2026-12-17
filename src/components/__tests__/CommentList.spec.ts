@@ -4,7 +4,6 @@ import { flushPromises } from '@vue/test-utils';
 import CommentList from '@/components/FlawComments/CommentList.vue';
 
 import { mountWithConfig } from '@/__tests__/helpers';
-import { CommentType } from '@/constants';
 import { type ZodFlawCommentType } from '@/types/zodFlaw';
 
 vi.mock('@/services/JiraService', () => ({
@@ -12,14 +11,10 @@ vi.mock('@/services/JiraService', () => ({
   jiraUserUrl: vi.fn(),
 }));
 
-const createTestComment = (text: string, type: CommentType = CommentType.Public): ZodFlawCommentType => ({
-  uuid: 'test-uuid',
-  external_system_id: 'test-id',
-  alerts: [],
+const createTestComment = (text: string): ZodFlawCommentType => ({
   creator: 'testuser',
   text,
   created_dt: '2023-09-20T14:50:50Z',
-  type,
 });
 
 describe('commentList', () => {
@@ -45,7 +40,7 @@ describe('commentList', () => {
     expect(commentText.text()).toContain('pkg:oci/dotnet-80');
   });
 
-  it('should parse bugzilla bug references', async () => {
+  it('should render bugzilla bug references as plain text', async () => {
     const comments: ZodFlawCommentType[] = [
       createTestComment('See [bug 12345] for details'),
     ];
@@ -58,8 +53,9 @@ describe('commentList', () => {
     await flushPromises();
 
     const commentText = wrapper.find('.osim-flaw-comment');
-    expect(commentText.html()).toContain('[bug 12345]</a>');
-    expect(commentText.html()).toContain('show_bug.cgi?id=12345');
+    expect(commentText.text()).toContain('[bug 12345]');
+    expect(commentText.html()).not.toContain('<a');
+    expect(commentText.html()).not.toContain('show_bug.cgi');
   });
 
   it('should handle text with multiple grep-style pipes without creating links', async () => {
@@ -99,9 +95,9 @@ rhel-8.10.z    pkg:oci/dotnet-90?repository_url=registry.example.com/rhel8/dotne
     await flushPromises();
 
     const commentText = wrapper.find('.osim-flaw-comment');
-    // Should have exactly 1 link: bugzilla bug reference only
+    // Should not create any links from mixed valid and invalid patterns
     const anchorCount = (commentText.html().match(/<a /g) || []).length;
-    expect(anchorCount).toBe(1);
-    expect(commentText.html()).toContain('show_bug.cgi?id=123');
+    expect(anchorCount).toBe(0);
+    expect(commentText.text()).toContain('[bug 123]');
   });
 });
