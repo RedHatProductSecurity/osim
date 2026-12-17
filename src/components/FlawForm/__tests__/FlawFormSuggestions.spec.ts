@@ -34,7 +34,7 @@ vi.mock('@/composables/useFlawModel', () => ({
     shouldCreateJiraTask: ref(false),
     areLabelsUpdated: ref(false),
     osimLink: 'https://osim.example.com/flaws/123',
-    commentsByType: {},
+    internalComments: ref([]),
     internalCommentsAvailable: ref(false),
     isLoadingInternalComments: ref(false),
   }),

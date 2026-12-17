@@ -77,13 +77,12 @@ const emit = defineEmits<{
 const {
   addBlankAcknowledgment,
   addBlankReference,
-  addFlawComment,
+  addInternalComment,
   areLabelsUpdated,
   cancelAddAcknowledgment,
   cancelAddReference,
   cancelCollisionDialog,
   collisionConflicts,
-  commentsByType,
   confirmCollisionDialog,
   createFlaw,
   deleteAcknowledgment,
@@ -91,6 +90,7 @@ const {
   errors,
   flawAcknowledgments,
   flawReferences,
+  internalComments,
   internalCommentsAvailable,
   isLoadingInternalComments,
   isSaving,
@@ -384,10 +384,11 @@ const isArrayFieldValueAIBot = (fieldName: string, currentValue: null | string[]
               class="col-auto align-self-end mb-2"
             >
               <CveRequestForm
-                :embargoed="flaw.embargoed"
+                :task-key="flaw.task_key || ''"
                 :osim-link="osimLink"
                 :subject="flaw.title"
                 :description="flaw.cve_description ?? ''"
+                @refresh:flaw="loadInternalComments"
               />
             </div>
           </div>
@@ -636,12 +637,12 @@ const isArrayFieldValueAIBot = (fieldName: string, currentValue: null | string[]
       </div>
       <div v-if="mode === 'edit'" class="row border-top osim-flaw-form-section">
         <FlawComments
-          :commentsByType
+          :internalComments
           :internalCommentsAvailable
           :isLoadingInternalComments
           :taskKey="flaw.task_key || ''"
           :isSaving
-          @comment:addFlawComment="addFlawComment"
+          @comment:addInternalComment="addInternalComment"
           @loadInternalComments="loadInternalComments"
         />
       </div>

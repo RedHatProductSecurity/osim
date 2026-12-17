@@ -8,7 +8,7 @@ describe('cveRequestForm', () => {
   it('renders a form', () => {
     const wrapper = mountWithConfig(CveRequestForm, {
       props: {
-        embargoed: false,
+        taskKey: 'sampleKey',
         subject: 'string',
         description: 'string',
         osimLink: 'string',
@@ -20,7 +20,7 @@ describe('cveRequestForm', () => {
   it('renders a button', () => {
     const wrapper = mountWithConfig(CveRequestForm, {
       props: {
-        embargoed: false,
+        taskKey: 'sampleKey',
         subject: 'string',
         description: 'string',
         osimLink: 'string',
@@ -32,7 +32,7 @@ describe('cveRequestForm', () => {
   it('does not render before clicking the button', () => {
     const wrapper = mountWithConfig(CveRequestForm, {
       props: {
-        embargoed: false,
+        taskKey: 'sampleKey',
         subject: 'string',
         description: 'string',
         osimLink: 'string',
@@ -44,7 +44,7 @@ describe('cveRequestForm', () => {
   it('renders a modal when clicking the button', async () => {
     const wrapper = mountWithConfig(CveRequestForm, {
       props: {
-        embargoed: false,
+        taskKey: 'sampleKey',
         subject: 'string',
         description: 'string',
         osimLink: 'string',

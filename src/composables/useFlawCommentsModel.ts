@@ -2,52 +2,16 @@ import { computed, ref, type Ref } from 'vue';
 
 import { getJiraComments, postJiraComment } from '@/services/JiraService';
 import type { ZodFlawCommentType, ZodFlawType } from '@/types/zodFlaw';
-import { postFlawComment } from '@/services/FlawService';
-import { SYSTEM_EMAIL, CommentType } from '@/constants';
 import { orderCommentsByDate } from '@/utils/helpers';
 
-type OsidbCommentFilter = Exclude<keyof typeof CommentType, 'Internal'>;
-type OsidbCommentFilterFunctions = Record<OsidbCommentFilter, (comment: ZodFlawCommentType) => boolean>;
-
-const filterFunctions: OsidbCommentFilterFunctions = {
-  Public: (comment: any) => !comment.is_private,
-  Private: (comment: any) => comment.is_private && comment.creator !== SYSTEM_EMAIL,
-  System: (comment: any) => comment.creator === SYSTEM_EMAIL,
-};
-
-export function CommentTypeDisplay(type: CommentType | undefined) {
-  return type !== undefined ? CommentType[type] : '';
-}
-
-export function useFlawCommentsModel(flaw: Ref<ZodFlawType>, isSaving: Ref<boolean>, afterSaveSuccess: () => void) {
+export function useFlawCommentsModel(flaw: Ref<ZodFlawType>, isSaving: Ref<boolean>) {
   const internalCommentsAvailable = ref(false);
   const isLoadingInternalComments = ref(false);
   const internalComments = ref<ZodFlawCommentType[]>([]);
 
-  const publicComments = computed<ZodFlawCommentType[]>(
-    () => orderCommentsByDate(
-      flaw.value.comments.filter(filterFunctions.Public)).map(c => ({ ...c, type: CommentType.Public }),
-    ),
+  const orderedInternalComments = computed<ZodFlawCommentType[]>(
+    () => orderCommentsByDate(internalComments.value),
   );
-  const privateComments = computed<ZodFlawCommentType[]>(
-    () => orderCommentsByDate(
-      flaw.value.comments.filter(filterFunctions.Private)).map(c => ({ ...c, type: CommentType.Private }),
-    ),
-  );
-  const systemComments = computed<ZodFlawCommentType[]>(
-    () => orderCommentsByDate(
-      flaw.value.comments.filter(filterFunctions.System)).map(c => ({ ...c, type: CommentType.System }),
-    ),
-  );
-
-  const commentsByType = computed<Record<CommentType, ZodFlawCommentType[]>>(() => {
-    return {
-      [CommentType.Public]: publicComments.value,
-      [CommentType.Private]: privateComments.value,
-      [CommentType.System]: systemComments.value,
-      [CommentType.Internal]: internalComments.value,
-    };
-  });
 
   function loadInternalComments() {
     isLoadingInternalComments.value = true;
@@ -64,8 +28,7 @@ export function useFlawCommentsModel(flaw: Ref<ZodFlawType>, isSaving: Ref<boole
           internalCommentsAvailable.value = true;
         }
         if (res.data.comments.length >= 0) {
-          internalComments.value = parseJiraComments(res.data.comments)
-            .map(c => ({ ...c, type: CommentType.Internal }));
+          internalComments.value = parseJiraComments(res.data.comments);
         }
       })
       .catch((res) => {
@@ -81,27 +44,7 @@ export function useFlawCommentsModel(flaw: Ref<ZodFlawType>, isSaving: Ref<boole
       });
   }
 
-  function addFlawComment(comment: string, creator: string, type: string) {
-    if (type !== 'Internal') {
-      // Osidb comment
-      addOsidbComment(comment, creator, type === 'Private');
-    } else {
-      // Internal Jira comment
-      addInternalComment(comment);
-    }
-  }
-
-  function addOsidbComment(comment: string, creator: string, isPrivate: boolean) {
-    isSaving.value = true;
-    postFlawComment(flaw.value.uuid, comment, creator, isPrivate, flaw.value.embargoed)
-      .then((newComment) => {
-        flaw.value.comments.push(newComment);
-        afterSaveSuccess();
-      })
-      .finally(() => isSaving.value = false);
-  }
-
-  async function addInternalComment(comment: string) {
+  function addInternalComment(comment: string) {
     if (!flaw.value.task_key) {
       return;
     }
@@ -124,12 +67,8 @@ export function useFlawCommentsModel(flaw: Ref<ZodFlawType>, isSaving: Ref<boole
   }
 
   return {
-    publicComments,
-    privateComments,
-    internalComments,
-    systemComments,
-    addFlawComment,
-    commentsByType,
+    internalComments: orderedInternalComments,
+    addInternalComment,
     loadInternalComments,
     isLoadingInternalComments,
     internalCommentsAvailable,

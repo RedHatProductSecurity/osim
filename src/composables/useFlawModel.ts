@@ -684,7 +684,7 @@ export function useFlawModel() {
     updateFlaw,
     afterSaveSuccess,
     updateVector,
-    ...useFlawCommentsModel(flaw, isSaving, afterSaveSuccess),
+    ...useFlawCommentsModel(flaw, isSaving),
     ...useFlawAttributionsModel(flaw, isSaving, afterSaveSuccess),
   };
 }
