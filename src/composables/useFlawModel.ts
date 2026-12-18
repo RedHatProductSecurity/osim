@@ -23,6 +23,7 @@ import { AegisAIService } from '@/services/AegisAIService';
 import { useDraftFlawStore } from '@/stores/DraftFlawStore';
 import { useToastStore } from '@/stores/ToastStore';
 import { useUserStore } from '@/stores/UserStore';
+import { osimRuntime } from '@/stores/osimRuntime';
 import { deepMap, mergeBy } from '@/utils/helpers';
 import {
   flawSources,
@@ -270,7 +271,14 @@ export function useFlawModel() {
           ...validatedFlaw.data,
           ...getAegisMetadataIfChanged(),
         }, shouldCreateJiraTask.value);
-        afterSuccessQueue.push(() => setFlaw(response));
+        // With the `slimFlawSave` feature flag the PUT response excludes
+        // affects and history (both are managed client-side), so merge the
+        // response over the current flaw state instead of replacing it.
+        afterSuccessQueue.push(() => setFlaw(
+          osimRuntime.value.flags?.slimFlawSave
+            ? { ...flaw.value, ...response, affects: flaw.value.affects }
+            : response,
+        ));
       },
       );
     }

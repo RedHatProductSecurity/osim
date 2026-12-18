@@ -85,12 +85,23 @@ export async function getUpdatedDt(url: string): Promise<string> {
 
 export async function putFlaw(uuid: string, flawObject: ZodFlawType, createJiraTask = false): Promise<ZodFlawType> {
   try {
+    // Feature flag `slimFlawSave`: `affects` and `history` are read-only in
+    // the OSIDB FlawSerializer, so the server ignores them, yet they can add
+    // megabytes to the request body of a flaw with 1000+ affects (`history`
+    // is the OSIM-side audit trail blob).
+    const slimFlawSave = Boolean(osimRuntime.value.flags?.slimFlawSave);
+    const { affects: _ignoredAffects, history: _ignoredHistory, ...flawForPut } = flawObject;
+
     const response = await osidbFetch({
       method: 'put',
       url: `/osidb/api/v2/flaws/${uuid}`,
-      data: flawObject,
+      data: slimFlawSave ? flawForPut : flawObject,
       params: {
         ...(createJiraTask && { create_jira_task: true }),
+        // Affects are fetched and managed separately, without this the
+        // response would re-serialize every affect (with its nested tracker)
+        // on each save.
+        ...(slimFlawSave && { exclude_fields: 'affects' }),
       },
     }, { beforeFetch });
 
