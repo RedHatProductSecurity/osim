@@ -1,4 +1,8 @@
 # OSIM Changelog
+## [Unreleased]
+### Changed
+* Request only the affect fields OSIM consumes via `include_fields` when the `affectIncludeFields` feature flag is enabled, reducing the affect payload size (measured ~550ms → ~220ms on a ~40-affect flaw load)
+
 ## [2026.8.0-patch-missing-labels]
 ### Fixed
 * New labels can now be displayed on flaw page and queried on advanced search

@@ -2,23 +2,71 @@ import { createCatchHandler, createSuccessHandler } from '@/composables/service-
 
 import { isCveValid } from '@/utils/helpers';
 import { osidbFetch } from '@/services/OsidbAuthService';
+import { osimRuntime } from '@/stores/osimRuntime';
 import type { ZodAffectType, ZodAffectCVSSType } from '@/types/';
 
 import { beforeFetch } from './FlawService';
 
-type AffectFetchCallback = (fetchedCount: number, totalCount: number) => void;
-export async function getAffects(cveOrUuid: string, onFetchedCallback?: AffectFetchCallback):
-Promise<{ data: { results: ZodAffectType[] }; response: Response }> {
-  const field = isCveValid(cveOrUuid) ? 'cve_id' : 'flaw__uuid';
-  const pageSize = 100;
+// Affect fields OSIM actually consumes: the AffectsTable columns, the save
+// flow, multi-flaw trackers, alerts and the zod schemas that gate saving.
+// Everything else the API returns is dead weight, which matters a lot on
+// "megaflaws" with 1000+ affects. Nested tracker fields are filtered with
+// dot notation (e.g. `tracker.status`).
+export const AFFECT_LIST_FIELDS = [
+  'uuid',
+  'flaw',
+  'cve_id',
+  'affectedness',
+  'not_affected_justification',
+  'resolution',
+  'impact',
+  'ps_update_stream',
+  'ps_module',
+  'ps_component',
+  'purl',
+  'subpackage_purls',
+  'cvss_scores',
+  'embargoed',
+  'labels',
+  'created_dt',
+  'updated_dt',
+  'alerts',
+  'tracker.uuid',
+  'tracker.type',
+  'tracker.external_system_id',
+  'tracker.status',
+  'tracker.resolution',
+  'tracker.ps_update_stream',
+  'tracker.embargoed',
+  'tracker.alerts',
+  'tracker.created_dt',
+  'tracker.updated_dt',
+];
 
+type AffectsResponse = { data: { results: ZodAffectType[] }; response: Response };
+type AffectFetchCallback = (fetchedCount: number, totalCount: number) => void;
+
+function affectListParams(cveOrUuid: string): Record<string, any> {
+  const field = isCveValid(cveOrUuid) ? 'cve_id' : 'flaw__uuid';
+  return {
+    [field]: cveOrUuid,
+    // Feature flag `affectIncludeFields`: limit the response to the
+    // fields OSIM actually consumes (see AFFECT_LIST_FIELDS).
+    ...(osimRuntime.value.flags?.affectIncludeFields && {
+      include_fields: AFFECT_LIST_FIELDS.join(','),
+    }),
+  };
+}
+
+export async function getAffects(cveOrUuid: string, onFetchedCallback?: AffectFetchCallback):
+Promise<AffectsResponse> {
   // First request to get up to 100 affects and the total count
   const firstResponse = await osidbFetch({
     method: 'get',
     url: '/osidb/api/v2/affects',
     params: {
-      [field]: cveOrUuid,
-      limit: pageSize,
+      ...affectListParams(cveOrUuid),
+      limit: 100,
     },
   });
 

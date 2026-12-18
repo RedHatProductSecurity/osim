@@ -39,8 +39,11 @@ export const ErratumSchema = z.object({
 export type ZodTrackerType = z.infer<typeof TrackerSchema>;
 export type TrackerSchemaType = typeof TrackerSchema;
 export const TrackerSchema = z.object({
-  affects: z.array(z.string().uuid()),
-  errata: z.array(ErratumSchema),
+  // `affects` and `errata` are not consumed by OSIM and are excluded from
+  // affect list queries (see AFFECT_LIST_FIELDS), so both fall back to [].
+  // OSIDB also always returns an empty `errata` list.
+  affects: z.array(z.string().uuid()).default([]),
+  errata: z.array(ErratumSchema).default([]),
   external_system_id: z.string(),
   meta_attr: z
     .object({
