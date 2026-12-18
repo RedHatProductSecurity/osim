@@ -2,6 +2,7 @@
 ## [Unreleased]
 ### Changed
 * Request only the affect fields OSIM consumes via `include_fields` when the `affectIncludeFields` feature flag is enabled, reducing the affect payload size (measured ~550ms → ~220ms on a ~40-affect flaw load)
+* Fetch the largest allowed page (500) and the remaining affect pages in parallel when the `affectParallelPagination` feature flag is enabled, reducing the number of requests (~50 → ~10) and the total load time (~38s → ~10s) on a ~5k-affect flaw
 
 ## [2026.8.0-patch-missing-labels]
 ### Fixed

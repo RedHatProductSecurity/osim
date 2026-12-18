@@ -58,15 +58,85 @@ function affectListParams(cveOrUuid: string): Record<string, any> {
   };
 }
 
+// OSIDB caps list requests at MAX_PAGE_SIZE = 500, asking for more results
+// is silently truncated, so this is the largest page we can get.
+const AFFECT_PAGE_SIZE = 500;
+// How many remaining pages to fetch simultaneously once the count is known.
+const AFFECT_PAGE_CONCURRENCY = 4;
+
 export async function getAffects(cveOrUuid: string, onFetchedCallback?: AffectFetchCallback):
 Promise<AffectsResponse> {
+  // Feature flag `affectParallelPagination`: fetch the largest allowed page
+  // in parallel batches instead of chasing the `next` URL page by page.
+  if (osimRuntime.value.flags?.affectParallelPagination) {
+    return getAffectsInBatches(cveOrUuid, onFetchedCallback);
+  }
+  return getAffectsSequentially(cveOrUuid, onFetchedCallback);
+}
+
+async function getAffectsInBatches(cveOrUuid: string, onFetchedCallback?: AffectFetchCallback):
+Promise<AffectsResponse> {
+  const fetchPage = (offset: number) => osidbFetch({
+    method: 'get',
+    url: '/osidb/api/v2/affects',
+    params: {
+      ...affectListParams(cveOrUuid),
+      limit: AFFECT_PAGE_SIZE,
+      offset,
+    },
+  });
+
+  // First request to get the first page and the total count
+  const firstResponse = await fetchPage(0);
+  const totalCount = firstResponse.data.count;
+  const allAffects = [...firstResponse.data.results];
+
+  if (onFetchedCallback) {
+    onFetchedCallback(allAffects.length, totalCount);
+  }
+
+  // Fetch the remaining pages in parallel batches. Affects are deterministically
+  // ordered server-side (created_dt, uuid), so offset-based pagination is stable.
+  const offsets: number[] = [];
+  for (let offset = AFFECT_PAGE_SIZE; offset < totalCount; offset += AFFECT_PAGE_SIZE) {
+    offsets.push(offset);
+  }
+
+  for (let i = 0; i < offsets.length; i += AFFECT_PAGE_CONCURRENCY) {
+    const batch = await Promise.all(
+      offsets.slice(i, i + AFFECT_PAGE_CONCURRENCY).map(fetchPage),
+    );
+
+    for (const response of batch) {
+      allAffects.push(...response.data.results);
+    }
+
+    if (onFetchedCallback) {
+      onFetchedCallback(allAffects.length, totalCount);
+    }
+  }
+
+  // Return response in the same format as the original
+  return {
+    data: {
+      ...firstResponse.data,
+      results: allAffects,
+    },
+    response: firstResponse.response,
+  };
+}
+
+async function getAffectsSequentially(cveOrUuid: string, onFetchedCallback?: AffectFetchCallback):
+Promise<AffectsResponse> {
+  const pageSize = 100;
+
   // First request to get up to 100 affects and the total count
   const firstResponse = await osidbFetch({
     method: 'get',
     url: '/osidb/api/v2/affects',
     params: {
       ...affectListParams(cveOrUuid),
-      limit: 100,
+      limit: pageSize,
     },
   });
 
