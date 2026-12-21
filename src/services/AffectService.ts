@@ -1,4 +1,4 @@
-import { createCatchHandler, createSuccessHandler } from '@/composables/service-helpers';
+import { createCatchHandler } from '@/composables/service-helpers';
 
 import { isStaleAffectWrite } from '@/utils/affectRebase';
 import { isCvssWriteConflict } from '@/utils/cvssRebase';
@@ -71,20 +71,6 @@ export async function getAffects(
     },
     response: firstResponse.response,
   };
-}
-
-export async function putAffect(uuid: string, affectObject: any) {
-  return osidbFetch({
-    method: 'put',
-    url: `/osidb/api/v1/affects/${uuid}`,
-    data: affectObject,
-  });
-}
-
-export async function putAffectWithHandlers(uuid: string, affectObject: any) {
-  return putAffect(uuid, affectObject)
-    .then(createSuccessHandler({ title: 'Success!', body: 'Affect Updated.' }))
-    .catch(createCatchHandler('Error updating Affect:'));
 }
 
 export async function putAffects(

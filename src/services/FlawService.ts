@@ -179,33 +179,6 @@ export async function postFlawComment(
     .catch(createCatchHandler(`Error saving ${type} comment`));
 }
 
-// TODO paginate search results page
-export async function searchFlaws(query: string) {
-  return osidbFetch({
-    method: 'get',
-    url: `/osidb/api/v2/flaws`,
-    params: {
-      include_fields: FLAW_LIST_FIELDS.join(','),
-      search: query,
-    },
-  })
-    .then(response => response.data)
-    .catch(createCatchHandler('Problem searching flaws:'));
-}
-
-export async function advancedSearchFlaws(params: Record<string, string>) {
-  return osidbFetch({
-    method: 'get',
-    url: `/osidb/api/v2/flaws`,
-    params: {
-      ...params,
-      include_fields: FLAW_LIST_FIELDS.join(','),
-    },
-  })
-    .then(response => response.data)
-    .catch(createCatchHandler('Problem searching flaws:'));
-}
-
 export async function postFlaw(requestBody: ZodFlawType) {
   return osidbFetch({
     method: 'post',

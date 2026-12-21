@@ -13,11 +13,6 @@ export const botEntry = (cve: string, feature = 'impact'): AegisBotKpiEntry => (
   confidence: 0.9,
 });
 
-// Consecutive per-flaw entries (CVE-2026-0001, CVE-2026-0002, …) for sizing
-// a selection, e.g. 1000 flaws refreshed per request.
-export const botEntries = (first: number, count: number): AegisBotKpiEntry[] =>
-  Array.from({ length: count }, (_, index) => botEntry(`CVE-2026-${String(first + index).padStart(4, '0')}`));
-
 export const botFeatures: Record<string, AegisBotFeatureKpi> = {
   impact: {
     suggested: 2,
