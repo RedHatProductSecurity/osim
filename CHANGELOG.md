@@ -1,5 +1,10 @@
 # OSIM Changelog
 
+## [Unreleased]
+
+### Changed
+* Remove dead code paths and consolidate duplicate implementations: unused components and exports, single-tracker filing, the legacy CRA milestone editor, and the Aegis title/description suggestion lifecycle (`OSIDB-6035`)
+
 ## [2026.12.1]
 
 ### Added
