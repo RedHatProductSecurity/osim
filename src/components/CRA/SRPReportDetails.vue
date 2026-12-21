@@ -13,7 +13,6 @@ const props = defineProps<{
 const emit = defineEmits<{
   'add-milestone': [milestoneUuid: string];
   'edit-air': [air: AdditionalInformationRequest, milestoneUuid: string];
-  'edit-milestone': [milestone: SRPReportMilestone];
   'refresh': [];
   'view-payload': [milestone: SRPReportMilestone];
 }>();
@@ -100,7 +99,6 @@ function handleEditAIR(air: AdditionalInformationRequest, milestone: SRPReportMi
             :key="milestone.uuid"
             :milestone="milestone"
             @edit-air="handleEditAIR($event, milestone)"
-            @edit-milestone="emit('edit-milestone', $event)"
             @refresh="emit('refresh')"
             @view-payload="emit('view-payload', $event)"
           />

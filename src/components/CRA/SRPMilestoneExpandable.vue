@@ -2,7 +2,6 @@
 import { ref, computed } from 'vue';
 
 import SRPStatusBadge from '@/components/CRA/SRPStatusBadge.vue';
-import { isPayloadMilestoneType } from '@/components/CRA/srpPayloadFields';
 
 import type { AdditionalInformationRequest, SRPReportMilestone } from '@/types/cra';
 import { isMilestoneActionable, sortAIRs } from '@/types/cra';
@@ -15,7 +14,6 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   'edit-air': [air: AdditionalInformationRequest];
-  'edit-milestone': [milestone: SRPReportMilestone];
   'refresh': [];
   'view-payload': [milestone: SRPReportMilestone];
 }>();
@@ -110,22 +108,12 @@ function hasMissingRequiredFields(): boolean {
     </td>
     <td @click.stop>
       <button
-        v-if="isPayloadMilestoneType(milestone.milestone_type)"
         type="button"
         class="btn btn-sm btn-outline-dark me-1"
         title="View/Edit Payload"
         @click.stop="emit('view-payload', milestone)"
       >
         <i class="bi bi-pencil-square"></i>
-      </button>
-      <button
-        v-if="!isPayloadMilestoneType(milestone.milestone_type)"
-        type="button"
-        class="btn btn-sm btn-dark me-1"
-        title="Edit"
-        @click.stop="emit('edit-milestone', milestone)"
-      >
-        <i class="bi bi-pencil"></i>
       </button>
       <button
         v-if="milestone.status !== 'submitted'"
