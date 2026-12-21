@@ -66,8 +66,6 @@ export const normalizeCveId = (cve: string) => cve.toUpperCase();
 export const UUID4Regex = /^[0-9A-F]{8}-[0-9A-F]{4}-[4][0-9A-F]{3}-[89AB][0-9A-F]{3}-[0-9A-F]{12}$/i;
 export const isUUID4Valid = (uuid: string) => UUID4Regex.test(uuid);
 
-export const uniques = <T>(array: T[]) => Array.from(new Set(array));
-
 export function formatDate(date: Date | string, includeTime: boolean): string {
   const format = includeTime ? 'yyyy-MM-dd T ZZZZ' : 'yyyy-MM-dd';
   const jsDate = new Date(date); // Handles strings in ISO/component format, and Date object
@@ -78,12 +76,6 @@ export function formatDateWithTimezone(value: string, withSeconds = false): stri
   const format = withSeconds ? 'yyyy-MM-dd HH:mm:ss ZZZZ' : 'yyyy-MM-dd HH:mm ZZZZ';
   return DateTime.fromISO(value, { setZone: true })
     .toFormat(format);
-}
-
-export function getSpecficCvssScore(scores: any[], issuer: string, version: string) {
-  return scores.find(
-    score => score.issuer === issuer && score.cvss_version === version,
-  );
 }
 
 export function isCVSS3issuedByRH(score: ZodAffectCVSSType) {
@@ -131,10 +123,6 @@ export function doAffectsMatch(first: ZodAffectType, second: ZodAffectType) {
   return doUuidsMatch || matchModuleComponent(first, second);
 }
 
-export function isAffectIn(affect: ZodAffectType, affects: ZodAffectType[]) {
-  return Boolean(affects.find(affectToMatch => doAffectsMatch(affect, affectToMatch)));
-}
-
 export function matcherForAffect(affect: ZodAffectType) {
   return (affectToMatch: ZodAffectType) => doAffectsMatch(affect, affectToMatch);
 }
@@ -174,10 +162,6 @@ export function serializeWithExclude<T extends object>(object: T, excludeKeys: A
     }
     return value;
   });
-}
-
-export function regexCVSS(keys: string[]) {
-  return keys.map(key => new RegExp(`(?<=^|\\/)${key}:(?<${key}>[^/]+)`));
 }
 
 export function jsonEquals(left: unknown, right: unknown): boolean {

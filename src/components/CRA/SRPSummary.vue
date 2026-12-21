@@ -2,12 +2,10 @@
 import { computed, onMounted, ref } from 'vue';
 
 import SRPAdditionalInfoDialog from '@/components/CRA/SRPAdditionalInfoDialog.vue';
-import SRPMilestoneDialog from '@/components/CRA/SRPMilestoneDialog.vue';
 import SRPMilestoneIcons from '@/components/CRA/SRPMilestoneIcons.vue';
 import SRPPayloadDialog from '@/components/CRA/SRPPayloadDialog.vue';
 import SRPReportDetails from '@/components/CRA/SRPReportDetails.vue';
 import SRPReportDialog from '@/components/CRA/SRPReportDialog.vue';
-import { isPayloadMilestoneType } from '@/components/CRA/srpPayloadFields';
 
 import { useSRPDialogs } from '@/composables/useSRPDialogs';
 
@@ -42,17 +40,12 @@ const editingAdditionalInfoReportUuid = ref<string>('');
 const editingAdditionalInfoMilestoneUuid = ref<string>(''); // Parent milestone UUID
 
 const {
-  closeMilestoneDialog,
   closePayloadDialog,
   closeReportDialog,
-  editingMilestone,
   editingReport,
-  editingReportUuid: _editingReportUuid,
   openAddReportDialog,
-  openEditMilestoneDialog,
   openEditReportDialog,
   openViewPayload,
-  showMilestoneDialog,
   showPayloadDialog,
   showReportDialog,
   viewPayloadMilestone,
@@ -201,18 +194,6 @@ async function handleSaveReport(data: Partial<SRPReport>) {
   }
 }
 
-async function handleSaveMilestone(data: Partial<SRPReportMilestone>) {
-  try {
-    if (editingMilestone.value) {
-      await updateSRPMilestone(editingMilestone.value.srp_report, editingMilestone.value.uuid, data);
-      await loadSRPReports();
-    }
-    // Note: Milestones (24h, 72h, final) are auto-created by backend signals, not manually created
-  } catch (err) {
-    console.error('Failed to save SRP milestone:', err);
-  }
-}
-
 async function handleSavePayloadMilestone(data: Partial<SRPReportMilestone>) {
   if (!viewPayloadMilestone.value) return;
   try {
@@ -225,15 +206,6 @@ async function handleSavePayloadMilestone(data: Partial<SRPReportMilestone>) {
   } catch (err) {
     console.error('Failed to save SRP milestone payload:', err);
   }
-}
-
-function handleEditMilestone(report: SRPReport, milestone: SRPReportMilestone) {
-  if (isPayloadMilestoneType(milestone.milestone_type)) {
-    openViewPayload(report, milestone);
-    return;
-  }
-
-  openEditMilestoneDialog(report, milestone);
 }
 
 function openEditAdditionalInfoDialog(
@@ -402,7 +374,6 @@ function hasMissingFields(report: SRPReport): boolean {
                     :report="report"
                     @add-milestone="(milestoneUuid: string) => openAddAdditionalInfoDialog(report.uuid, milestoneUuid)"
                     @edit-air="(air, milestoneUuid) => openEditAdditionalInfoDialog(report, milestoneUuid, air)"
-                    @edit-milestone="handleEditMilestone(report, $event)"
                     @refresh="loadSRPReports"
                     @view-payload="openViewPayload(report, $event)"
                   />
@@ -420,13 +391,6 @@ function hasMissingFields(report: SRPReport): boolean {
     :show="showReportDialog"
     @close="closeReportDialog"
     @save="handleSaveReport"
-  />
-
-  <SRPMilestoneDialog
-    :milestone="editingMilestone"
-    :show="showMilestoneDialog"
-    @close="closeMilestoneDialog"
-    @save="handleSaveMilestone"
   />
 
   <SRPAdditionalInfoDialog

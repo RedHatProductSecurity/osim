@@ -7,13 +7,11 @@ import { useSRPDialogs } from '../useSRPDialogs';
 describe('useSRPDialogs', () => {
   it('initializes with correct default values', () => {
     const {
-      showMilestoneDialog,
       showPayloadDialog,
       showReportDialog,
     } = useSRPDialogs();
 
     expect(showReportDialog.value).toBe(false);
-    expect(showMilestoneDialog.value).toBe(false);
     expect(showPayloadDialog.value).toBe(false);
   });
 
@@ -29,20 +27,6 @@ describe('useSRPDialogs', () => {
 
     closeReportDialog();
     expect(showReportDialog.value).toBe(false);
-  });
-
-  it('opens and closes milestone dialog', () => {
-    const {
-      closeMilestoneDialog,
-      openAddMilestoneDialog,
-      showMilestoneDialog,
-    } = useSRPDialogs();
-
-    openAddMilestoneDialog('report-uuid');
-    expect(showMilestoneDialog.value).toBe(true);
-
-    closeMilestoneDialog();
-    expect(showMilestoneDialog.value).toBe(false);
   });
 
   it('opens and closes payload dialog', () => {

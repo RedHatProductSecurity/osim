@@ -59,5 +59,3 @@ export const ZodAlertSchema = z.object({
 });
 
 export const fieldsFor = (schema: SchemaTypeWithEffect) => Object.keys(schema.shape);
-
-export const extractEnum = (zodEnum: any): string[] => Object.values(zodEnum.unwrap().unwrap().enum);

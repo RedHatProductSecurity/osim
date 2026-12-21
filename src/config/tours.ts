@@ -31,13 +31,6 @@ export const TOURS: Tour[] = [
 ];
 
 /**
- * Get a tour by its ID
- */
-export function getTourById(tourId: string): Tour | undefined {
-  return TOURS.find(tour => tour.id === tourId);
-}
-
-/**
  * Get all tour IDs
  */
 export function getAllTourIds(): string[] {

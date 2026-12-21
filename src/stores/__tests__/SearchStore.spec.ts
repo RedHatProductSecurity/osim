@@ -1,16 +1,7 @@
 import { describe, it, expect } from 'vitest';
-import { createTestingPinia } from '@pinia/testing';
 import { createPinia, setActivePinia } from 'pinia';
 
 import { useSearchStore } from '../SearchStore';
-
-const initialState = {
-  searchFilters: {},
-};
-
-export const mockSearchStore = createTestingPinia({
-  initialState,
-});
 
 vi.mock('@vueuse/core', () => ({
   useLocalStorage: vi.fn((key: string, defaults) => {

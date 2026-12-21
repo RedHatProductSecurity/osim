@@ -1,4 +1,4 @@
-import type { SRPEventType, SRPMilestoneType, SRPReportMilestonePayloadField } from '@/types/cra';
+import type { SRPMilestoneType, SRPReportMilestonePayloadField } from '@/types/cra';
 
 export type SRPPayloadMilestoneType = Exclude<SRPMilestoneType, 'additional_information_response'>;
 
@@ -102,19 +102,6 @@ export function requirementBadgeClass(requirement: SRPRequirement): string {
     default:
       return 'bg-light text-dark';
   }
-}
-
-export function formatEventTypeLabel(eventType?: SRPEventType): string {
-  if (eventType === 'EXPLOITS_KEV_APPROVED') return 'Actively Exploited Vulnerability';
-  if (eventType === 'MAJOR_INCIDENT_APPROVED') return 'Severe Incident';
-  if (eventType === 'ADDITIONAL_INFORMATION_REQUEST') return 'Additional Information Request';
-  return 'N/A';
-}
-
-export function formatNotificationTypeValue(eventType?: SRPEventType): string {
-  if (eventType === 'EXPLOITS_KEV_APPROVED') return 'Vulnerability';
-  if (eventType === 'MAJOR_INCIDENT_APPROVED') return 'Incident';
-  return 'N/A';
 }
 
 export function formatMilestoneTypeLabel(milestoneType?: SRPMilestoneType): string {
