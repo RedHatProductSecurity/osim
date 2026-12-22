@@ -26,6 +26,10 @@ export const OsimRuntime = z.object({
   error: z.string().default(''),
   readOnly: z.boolean().default(false),
   flags: z.record(z.union([z.boolean(), z.string()])).optional(),
+  // Tuning for the parallel affect loader (see AffectService.getAffectsInBatches).
+  // Set via the OSIM_AFFECTS_PAGE_SIZE / OSIM_AFFECTS_CONCURRENCY env vars.
+  affectsPageSize: z.coerce.number().optional(),
+  affectsConcurrency: z.coerce.number().optional(),
 });
 export type OsimRuntimeType = z.infer<typeof OsimRuntime>;
 

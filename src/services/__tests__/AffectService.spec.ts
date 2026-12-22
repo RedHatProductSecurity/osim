@@ -16,10 +16,11 @@ const pageResponse = (results: unknown[], count: number, next: null | string = n
   response: new Response(),
 });
 
-function setRuntimeFlags(flags: Record<string, boolean>) {
+function setRuntimeFlags(flags: Record<string, boolean>, config: Record<string, unknown> = {}) {
   // @ts-expect-error - osimRuntime is readonly in tests
   osimRuntime.value = {
     ...osimRuntime.value,
+    ...config,
     flags: {
       ...osimRuntime.value.flags,
       ...flags,
@@ -165,6 +166,54 @@ describe('affectService', () => {
         makeAffects(0, 1200).map(affect => affect.uuid),
       );
       expect(maxInFlight.value).toBe(1);
+    });
+
+    it('honors the runtime-configured page size and concurrency', async () => {
+      setRuntimeFlags(
+        { affectParallelPagination: true },
+        { affectsPageSize: 250, affectsConcurrency: 2 },
+      );
+      mockPaginatedAffects(1000, 5);
+
+      const { data } = await getAffects('CVE-2025-0001');
+
+      // 1000 affects at 250 per page: first page + 3 offset pages
+      expect(osidbFetch).toHaveBeenCalledTimes(4);
+      expect(data.results).toHaveLength(1000);
+      const limits = vi.mocked(osidbFetch).mock.calls.map(
+        call => (call[0].params as Record<string, any>).limit,
+      );
+      expect(limits).toEqual([250, 250, 250, 250]);
+      expect(maxInFlight.value).toBeLessThanOrEqual(2);
+      expect(maxInFlight.value).toBeGreaterThan(1);
+    });
+
+    it('clamps the configured page size to the OSIDB hard cap', async () => {
+      setRuntimeFlags({ affectParallelPagination: true }, { affectsPageSize: 1000 });
+      mockPaginatedAffects(1200);
+
+      await getAffects('CVE-2025-0001');
+
+      // A page size above the OSIDB MAX_PAGE_SIZE of 500 would be silently
+      // truncated by the server and corrupt the offset math, so 1000 -> 500
+      expect(osidbFetch).toHaveBeenCalledTimes(3);
+      expect(vi.mocked(osidbFetch).mock.calls[0][0].params).toEqual(
+        expect.objectContaining({ limit: 500 }),
+      );
+    });
+
+    it('falls back to the defaults for invalid settings', async () => {
+      setRuntimeFlags(
+        { affectParallelPagination: true },
+        { affectsPageSize: Number.NaN, affectsConcurrency: 0 },
+      );
+      mockPaginatedAffects(2600, 5);
+
+      const { data } = await getAffects('CVE-2025-0001');
+
+      expect(osidbFetch).toHaveBeenCalledTimes(6);
+      expect(data.results).toHaveLength(2600);
+      expect(maxInFlight.value).toBeLessThanOrEqual(4);
     });
   });
 });

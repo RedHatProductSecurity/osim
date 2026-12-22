@@ -4,6 +4,7 @@
 * Request only the affect fields OSIM consumes via `include_fields` when the `affectIncludeFields` feature flag is enabled, reducing the affect payload size (measured ~550ms → ~220ms on a ~40-affect flaw load)
 * Fetch the largest allowed page (500) and the remaining affect pages in parallel when the `affectParallelPagination` feature flag is enabled, reducing the number of requests (~50 → ~10) and the total load time (~38s → ~10s) on a ~5k-affect flaw
 * Send a slim flaw save PUT (no `affects` nor audit `history` in the request body, `exclude_fields=affects` on the response) and merge the saved flaw over the current state when the `slimFlawSave` feature flag is enabled, greatly speeding up saving flaws with many affects
+* Allow tuning the parallel affect pagination via the `OSIM_AFFECTS_PAGE_SIZE` (default 500, clamped to the OSIDB hard cap) and `OSIM_AFFECTS_CONCURRENCY` (default 4, capped at 16) environment variables
 
 ### Fixed
 * Keep the flaw audit history panel after saving a flaw when `slimFlawSave` is enabled (the PUT response no longer wipes it)

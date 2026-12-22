@@ -89,6 +89,8 @@ OSIM_READONLY_MODE="false"
 OSIM_NGINX_PROXY_MITRE=
 OSIM_NGINX_PROXY_JIRA=
 OSIM_NGINX_PROXY_CA=
+OSIM_AFFECTS_PAGE_SIZE="500"
+OSIM_AFFECTS_CONCURRENCY="4"
 ```
 
 * `OSIM_NGINX_PROXY_JIRA`: If set, creates a /proxy/jira/ endpoint in the OSIM
@@ -98,6 +100,13 @@ OSIM_NGINX_PROXY_CA=
 * `OSIM_NGINX_PROXY_MITRE`: If set, creates a /proxy/mitre/ endpoint in the OSIM
   server, to simplify CORS configuration. `OSIM_BACKENDS_MITRE` should be updated
   to point to OSIM's proxy.
+
+* `OSIM_AFFECTS_PAGE_SIZE`: Page size used by the parallel affect loader
+  (enabled with `OSIM_FLAG_AFFECT_PARALLEL_PAGINATION`). Values above the OSIDB
+  `MAX_PAGE_SIZE` hard cap of 500 are clamped to 500. Default: `500`.
+
+* `OSIM_AFFECTS_CONCURRENCY`: How many affect pages the parallel affect loader
+  fetches simultaneously, capped at 16. Default: `4`.
 
 **Feature Flags:**
 

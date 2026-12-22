@@ -59,10 +59,39 @@ function affectListParams(cveOrUuid: string): Record<string, any> {
 }
 
 // OSIDB caps list requests at MAX_PAGE_SIZE = 500, asking for more results
-// is silently truncated, so this is the largest page we can get.
-const AFFECT_PAGE_SIZE = 500;
-// How many remaining pages to fetch simultaneously once the count is known.
-const AFFECT_PAGE_CONCURRENCY = 4;
+// is silently truncated, so never request (nor step offsets by) more than
+// this or the offset math would skip rows.
+const AFFECT_MAX_PAGE_SIZE = 500;
+const DEFAULT_AFFECT_PAGE_SIZE = 500;
+const DEFAULT_AFFECT_PAGE_CONCURRENCY = 4;
+const AFFECT_MAX_CONCURRENCY = 16;
+
+// Runtime setting with a fallback for unset / invalid / out-of-range values.
+function runtimeSetting(
+  value: number | undefined,
+  defaultValue: number,
+  max: number,
+): number {
+  if (value === undefined || !Number.isFinite(value) || value < 1) {
+    return defaultValue;
+  }
+  return Math.min(value, max);
+}
+
+function affectPaginationSettings() {
+  return {
+    pageSize: runtimeSetting(
+      osimRuntime.value.affectsPageSize,
+      DEFAULT_AFFECT_PAGE_SIZE,
+      AFFECT_MAX_PAGE_SIZE,
+    ),
+    concurrency: runtimeSetting(
+      osimRuntime.value.affectsConcurrency,
+      DEFAULT_AFFECT_PAGE_CONCURRENCY,
+      AFFECT_MAX_CONCURRENCY,
+    ),
+  };
+}
 
 export async function getAffects(cveOrUuid: string, onFetchedCallback?: AffectFetchCallback):
 Promise<AffectsResponse> {
@@ -76,12 +105,14 @@ Promise<AffectsResponse> {
 
 async function getAffectsInBatches(cveOrUuid: string, onFetchedCallback?: AffectFetchCallback):
 Promise<AffectsResponse> {
+  const { concurrency, pageSize } = affectPaginationSettings();
+
   const fetchPage = (offset: number) => osidbFetch({
     method: 'get',
     url: '/osidb/api/v2/affects',
     params: {
       ...affectListParams(cveOrUuid),
-      limit: AFFECT_PAGE_SIZE,
+      limit: pageSize,
       offset,
     },
   });
@@ -98,13 +129,13 @@ Promise<AffectsResponse> {
   // Fetch the remaining pages in parallel batches. Affects are deterministically
   // ordered server-side (created_dt, uuid), so offset-based pagination is stable.
   const offsets: number[] = [];
-  for (let offset = AFFECT_PAGE_SIZE; offset < totalCount; offset += AFFECT_PAGE_SIZE) {
+  for (let offset = pageSize; offset < totalCount; offset += pageSize) {
     offsets.push(offset);
   }
 
-  for (let i = 0; i < offsets.length; i += AFFECT_PAGE_CONCURRENCY) {
+  for (let i = 0; i < offsets.length; i += concurrency) {
     const batch = await Promise.all(
-      offsets.slice(i, i + AFFECT_PAGE_CONCURRENCY).map(fetchPage),
+      offsets.slice(i, i + concurrency).map(fetchPage),
     );
 
     for (const response of batch) {

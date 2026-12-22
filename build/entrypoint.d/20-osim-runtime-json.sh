@@ -19,6 +19,11 @@ OSIM_BACKENDS_JIRA_DISPLAY="${OSIM_BACKENDS_JIRA_DISPLAY:-http://jira-service:80
 OSIM_VERSION='{"rev":"dev","tag":"dev","timestamp":"1970-01-01T00:00:00Z"}'
 OSIM_READONLY_MODE=${OSIM_READONLY_MODE:-false}
 
+# Tuning for the parallel affect loader (numbers only, see AffectService.ts:
+# the page size is clamped to the OSIDB MAX_PAGE_SIZE hard cap of 500)
+OSIM_AFFECTS_PAGE_SIZE="${OSIM_AFFECTS_PAGE_SIZE:-500}"
+OSIM_AFFECTS_CONCURRENCY="${OSIM_AFFECTS_CONCURRENCY:-4}"
+
 if [ -f "/osim_build.json" ]; then
     # Add the OSIM build info
     # File format:
@@ -53,6 +58,8 @@ IFS= read -r -d '' OSIM_RUNTIME <<EOF || :
   },
   "osimVersion": ${OSIM_VERSION},
   "readOnly": ${OSIM_READONLY_MODE},
+  "affectsPageSize": ${OSIM_AFFECTS_PAGE_SIZE},
+  "affectsConcurrency": ${OSIM_AFFECTS_CONCURRENCY},
   "flags": ${feature_flags}
 }
 EOF
