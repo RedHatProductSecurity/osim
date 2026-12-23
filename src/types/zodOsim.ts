@@ -18,6 +18,7 @@ export const OsimRuntime = z.object({
     mitre: z.string(),
     aegisai: z.string().optional(),
     trackerAutomanager: z.string().optional(),
+    bomq: z.string().optional(),
   }),
   osimVersion: z.object({
     rev: z.string(),
