@@ -23,6 +23,7 @@ import { affectRhCvss3, formatDateWithTimezone } from '@/utils/helpers';
 import { labelColorMap } from '@/constants';
 
 import EditableCell from './EditableCell.vue';
+import ManifestLink from './ManifestLink.vue';
 import ProvenanceBadge from './ProvenanceBadge.vue';
 import { validatePurl, validatePurlArray } from './purlValidation';
 import RowActions from './RowActions.vue';
@@ -215,7 +216,12 @@ export default function AffectColumnDefinitions(
       },
     }),
     columnHelper.accessor('purl', {
-      cell: editableCellRenderer,
+      cell: ({ column, getValue, row, table }: CellContext<ZodAffectType, any>) => (
+        <div class="d-flex flex-nowrap">
+          <EditableCell row={row} table={table} column={column} getValue={getValue} />
+          <ManifestLink affect={row.original} />
+        </div>
+      ),
       header: 'Analyzed Component',
       size: 220,
       sortingFn: 'alphanumeric',

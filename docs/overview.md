@@ -163,7 +163,8 @@ OSIM_FLAG_HISTORY_AUTO_LOAD_LIMIT="200"
         "jiraDisplay": "http://localhost:8002",
         "mitre": "https://localhost:8004",
         "aegisai": "http://localhost:8005",
-        "trackerAutomanager": ""
+        "trackerAutomanager": "",
+        "bomq": ""
       },
       "osimVersion": {
         "rev":"dev",

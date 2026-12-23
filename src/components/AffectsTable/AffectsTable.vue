@@ -477,7 +477,10 @@ table {
   tr {
     td {
       &,
-      span {
+      span,
+      // the purl cell's EditableCell span sits inside a wrapper div, so it
+      // lacks this component's scope attribute and the scoped rule misses it
+      :deep(div.flex-nowrap > span) {
         white-space: nowrap;
         overflow: hidden;
         text-overflow: ellipsis;

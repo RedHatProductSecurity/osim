@@ -1331,6 +1331,73 @@ describe('affectsTable', () => {
     });
   });
 
+  describe('manifest link', () => {
+    type TableWrapper = Awaited<ReturnType<typeof mountAffectsTable>>;
+
+    const MANIFEST_URLS: Record<string, string> = {
+      'xxxx-0-001': 'https://trust.example.com/manifests/rhel-9-x86_64',
+      'xxxx-0-002': 'https://trust.example.com/manifests/rhel-10-x86_64',
+    };
+
+    const headerIndex = (wrapper: TableWrapper, text: string) =>
+      wrapper.findAll('thead th').findIndex(th => th.text().includes(text));
+
+    const rowByStream = (wrapper: TableWrapper, stream: string) =>
+      wrapper.findAll('tbody tr').find(row => row.text().includes(stream))!;
+
+    const analyzedComponentCell = (wrapper: TableWrapper, stream: string) =>
+      rowByStream(wrapper, stream).findAll('td')[headerIndex(wrapper, 'Analyzed Component')];
+
+    const manifestAffects = (): ZodAffectType[] => {
+      const { affects } = structuredClone(SampleFlawFull as unknown as ZodFlawType);
+      return affects.map(affect => ({
+        ...affect,
+        assist_meta: MANIFEST_URLS[affect.ps_update_stream!]
+          ? { manifest_evidence: { manifest_url: MANIFEST_URLS[affect.ps_update_stream!] } }
+          : null,
+      }));
+    };
+
+    beforeEach(async () => {
+      const { settings } = useSettingsStore();
+      // Ensure the purl column is visible (a prior test may have hidden columns)
+      settings.affectsVisibility = { ...settings.affectsVisibility, purl: true };
+      const affects = manifestAffects();
+      useFlaw().flaw.value.affects = affects;
+      settings.affectsPerPage = affects.length;
+      await flushPromises();
+    });
+
+    it('renders a manifest link per affect inside the Analyzed Component column', async () => {
+      const wrapper = await mountAffectsTable();
+
+      for (const [stream, url] of Object.entries(MANIFEST_URLS)) {
+        const link = analyzedComponentCell(wrapper, stream).find('a');
+        expect(link.exists()).toBe(true);
+        expect(link.attributes('href')).toBe(url);
+        expect(link.text()).toContain('Manifest');
+      }
+    });
+
+    it('renders no link or placeholder href for affects without manifest reference data', async () => {
+      const wrapper = await mountAffectsTable();
+
+      const cell = analyzedComponentCell(wrapper, 'xxxx-0-005');
+      expect(cell.find('a').exists()).toBe(false);
+      expect(cell.find('a[href]').exists()).toBe(false);
+    });
+
+    it('keeps the purl cell editable next to the manifest link', async () => {
+      const wrapper = await mountAffectsTable();
+
+      const cell = analyzedComponentCell(wrapper, 'xxxx-0-001');
+      await cell.find('span').trigger('dblclick');
+      await flushPromises();
+
+      expect(cell.find('input[type="text"]').exists()).toBe(true);
+    });
+  });
+
   describe('column order reconciliation', () => {
     // Column order as persisted by a user who saved the affects-table settings
     // before the Provenance column existed (OSIDB-5421): no `provenance` id
